@@ -9,6 +9,10 @@
  *     while the lab is open, so nothing real runs)
  *   - mock response profile switch (realistic / empty / slow / error)
  *
+ * The lab has no visible entry point in the app UI: press Ctrl/Cmd+Shift+L or
+ * open the app with `?ui-lab=1` (or `?ui-lab=<entry-id>`). That keeps the
+ * gallery strictly a development tool and out of the way of real screens.
+ *
  * While open, Tauri commands are answered from labMock fixtures — no SQLite,
  * no auth records, no server sync is touched.
  */
@@ -530,6 +534,8 @@ export default function UiLab(): React.ReactElement | null {
   }, []);
 
   if (!isUiLabEnabled()) return null;
+  // No floating entry button: the lab is deliberately invisible in the app.
+  // Open it with Ctrl/Cmd+Shift+L or the ?ui-lab deep link.
   if (!state.open) return null;
 
   const entry =
