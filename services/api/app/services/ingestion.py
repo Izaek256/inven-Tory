@@ -81,6 +81,7 @@ class TransactionPayload:
     device_id: str
     stock_bucket: str = "AVAILABLE"
     reference_number: str | None = None
+    customer_name: str | None = None
     reason_code: str | None = None
     transfer_id: str | None = None
     purchase_order_id: str | None = None
@@ -881,6 +882,7 @@ async def _ingest_transaction_impl(
         user_id=payload.user_id,
         device_id=payload.device_id,
         reference_number=payload.reference_number,
+        customer_name=payload.customer_name,
         reason_code=payload.reason_code,
         transfer_id=payload.transfer_id,
         purchase_order_id=payload.purchase_order_id,

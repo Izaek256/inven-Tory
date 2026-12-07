@@ -21,6 +21,7 @@ export interface TransactionPushItem {
   device_id: string;
   stock_bucket: string;
   reference_number?: string | null;
+  customer_name?: string | null;
   reason_code?: string | null;
   transfer_id?: string | null;
   purchase_order_id?: string | null;

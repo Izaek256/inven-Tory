@@ -65,6 +65,7 @@ export interface InventoryTransaction {
   sync_status: SyncStatus;
   server_accepted_at: string | null;
   original_transaction_id: string | null;
+  customer_name?: string | null;
 }
 
 export interface CreateTransactionInput {
@@ -73,6 +74,7 @@ export interface CreateTransactionInput {
   movement_type: MovementType;
   quantity: number;
   reference_number?: string;
+  customer_name?: string;
   supplier?: string;
   user_id: string;
   device_id: string;

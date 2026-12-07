@@ -1536,6 +1536,7 @@ function _buildPushItem(row: OutboxEventRow): TransactionPushItem | null {
       device_id: deviceIdStr || 'SINGLE-USER-DEVICE',
       stock_bucket: String(p.stock_bucket || 'AVAILABLE'),
       reference_number: (p.reference_number as string | null | undefined) ?? null,
+      customer_name: (p.customer_name as string | null | undefined) ?? null,
       reason_code: (p.reason_code as string | null | undefined) ?? null,
       transfer_id: (p.transfer_id as string | null | undefined) ?? null,
       purchase_order_id: (p.purchase_order_id as string | null | undefined) ?? null,

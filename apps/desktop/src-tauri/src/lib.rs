@@ -142,6 +142,7 @@ pub struct SellStockInput {
     pub product_id: String,
     pub quantity: i32,
     pub reference_number: Option<String>,
+    pub customer_name: Option<String>,
     pub user_id: String,
     pub device_id: String,
 }
@@ -227,6 +228,7 @@ pub struct InventoryTransaction {
     pub user_id: String,
     pub device_id: String,
     pub reference_number: Option<String>,
+    pub customer_name: Option<String>,
     pub reason_code: Option<String>,
     pub transfer_id: Option<String>,
     pub purchase_order_id: Option<String>,
@@ -471,6 +473,8 @@ struct SrvTransaction {
     device_id: Option<String>,
     #[serde(default)]
     stock_bucket: Option<String>,
+    #[serde(default)]
+    customer_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -663,7 +667,7 @@ pub mod commands {
 /// with the revisions named in CANONICAL_SCHEMA_REVISION; the tests at the
 /// bottom of this file and `packages/storage/tests/test_migrations.py` enforce
 /// it from both sides.
-pub(crate) const CANONICAL_SCHEMA_REVISION: &str = "0008_add_query_indexes";
+pub(crate) const CANONICAL_SCHEMA_REVISION: &str = "0009_add_customer_name";
 
 // Genesis: ensure core schema tables exist (mirrors alembic 0001 + 0007 + 0008)
 pub(crate) fn ensure_schema_tables(conn: &rusqlite::Connection) -> Result<(), String> {
@@ -753,6 +757,7 @@ pub(crate) fn ensure_schema_tables(conn: &rusqlite::Connection) -> Result<(), St
             user_id VARCHAR(36) NOT NULL,
             device_id VARCHAR(36) NOT NULL,
             reference_number VARCHAR(100),
+            customer_name VARCHAR(255),
             reason_code VARCHAR(100),
             transfer_id VARCHAR(36),
             purchase_order_id VARCHAR(36),
@@ -840,6 +845,24 @@ pub(crate) fn ensure_schema_tables(conn: &rusqlite::Connection) -> Result<(), St
 
         CREATE INDEX IF NOT EXISTS idx_inv_tx_bucket_date ON inventory_transactions(stock_bucket, occurred_at);",
     ).map_err(|e| format!("Failed to create schema tables: {}", e))?;
+
+    // 0009: additive optional column. Existing databases were bootstrapped
+    // before it existed, so CREATE TABLE IF NOT EXISTS alone is not enough.
+    let has_customer_name: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('inventory_transactions') WHERE name = 'customer_name')",
+            [],
+            |row| row.get::<_, i32>(0),
+        )
+        .map(|c| c > 0)
+        .unwrap_or(false);
+    if !has_customer_name {
+        conn.execute(
+            "ALTER TABLE inventory_transactions ADD COLUMN customer_name VARCHAR(255)",
+            [],
+        )
+        .map_err(|e| format!("Failed to add inventory_transactions.customer_name: {}", e))?;
+    }
 
     Ok(())
 }
@@ -1213,10 +1236,10 @@ fn do_restore(api_base_url: String, username: String, password: String, db_path:
         let occurred = tx.occurred_at.as_str().unwrap_or(&now_str);
         let bucket = tx.stock_bucket.as_deref().unwrap_or("AVAILABLE");
         let _ = conn.execute(
-            "INSERT OR IGNORE INTO inventory_transactions (transaction_id, store_id, product_id, movement_type, stock_bucket, quantity_delta, occurred_at, recorded_at, user_id, device_id, sync_status) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'SYNCED')",
+            "INSERT OR IGNORE INTO inventory_transactions (transaction_id, store_id, product_id, movement_type, stock_bucket, quantity_delta, occurred_at, recorded_at, user_id, device_id, customer_name, sync_status) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'SYNCED')",
             rusqlite::params![tx.transaction_id, tx.store_id, tx.product_id,
                 tx.movement_type, bucket, tx.quantity_delta,
-                occurred, now_str, user_id_str, device_id_str],
+                occurred, now_str, user_id_str, device_id_str, tx.customer_name.as_deref()],
         );
         let _ = upsert_day_book_entry(
             &conn,
@@ -1268,10 +1291,10 @@ fn do_restore(api_base_url: String, username: String, password: String, db_path:
                     let occurred = tx.occurred_at.as_str().unwrap_or(&now_str);
                     let bucket = tx.stock_bucket.as_deref().unwrap_or("AVAILABLE");
                     let _ = conn.execute(
-                        "INSERT OR IGNORE INTO inventory_transactions (transaction_id, store_id, product_id, movement_type, stock_bucket, quantity_delta, occurred_at, recorded_at, user_id, device_id, sync_status) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'SYNCED')",
+                        "INSERT OR IGNORE INTO inventory_transactions (transaction_id, store_id, product_id, movement_type, stock_bucket, quantity_delta, occurred_at, recorded_at, user_id, device_id, customer_name, sync_status) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'SYNCED')",
                         rusqlite::params![tx.transaction_id, tx.store_id, tx.product_id,
                             tx.movement_type, bucket, tx.quantity_delta,
-                            occurred, now_str, user_id_str, device_id_str],
+                            occurred, now_str, user_id_str, device_id_str, tx.customer_name.as_deref()],
                     );
                     let _ = upsert_day_book_entry(
                         &conn,
@@ -1311,10 +1334,10 @@ fn do_restore(api_base_url: String, username: String, password: String, db_path:
                     let occurred = tx.occurred_at.as_str().unwrap_or(&now_str);
                     let bucket = tx.stock_bucket.as_deref().unwrap_or("AVAILABLE");
                     let _ = conn.execute(
-                        "INSERT OR IGNORE INTO inventory_transactions (transaction_id, store_id, product_id, movement_type, stock_bucket, quantity_delta, occurred_at, recorded_at, user_id, device_id, sync_status) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'SYNCED')",
+                        "INSERT OR IGNORE INTO inventory_transactions (transaction_id, store_id, product_id, movement_type, stock_bucket, quantity_delta, occurred_at, recorded_at, user_id, device_id, customer_name, sync_status) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'SYNCED')",
                         rusqlite::params![tx.transaction_id, tx.store_id, tx.product_id,
                             tx.movement_type, bucket, tx.quantity_delta,
-                            occurred, now_str, user_id_str, device_id_str],
+                            occurred, now_str, user_id_str, device_id_str, tx.customer_name.as_deref()],
                     );
                     let _ = upsert_day_book_entry(
                         &conn,
@@ -1560,10 +1583,11 @@ pub fn apply_restore_transactions(transactions: Vec<serde_json::Value>) -> Resul
         let user_id = tx.get("user_id").and_then(|v| v.as_str()).unwrap_or("unknown");
         let device_id = tx.get("device_id").and_then(|v| v.as_str()).unwrap_or("unknown");
         let stock_bucket = tx.get("stock_bucket").and_then(|v| v.as_str()).unwrap_or("AVAILABLE");
+        let customer_name = tx.get("customer_name").and_then(|v| v.as_str());
 
         let _ = conn.execute(
-            "INSERT OR REPLACE INTO inventory_transactions (transaction_id, store_id, product_id, movement_type, quantity_delta, occurred_at, recorded_at, user_id, device_id, stock_bucket, sync_status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'PENDING')",
-            params![transaction_id, store_id, product_id, movement_type, quantity_delta, occurred_at, now, user_id, device_id, stock_bucket],
+            "INSERT OR REPLACE INTO inventory_transactions (transaction_id, store_id, product_id, movement_type, quantity_delta, occurred_at, recorded_at, user_id, device_id, stock_bucket, customer_name, sync_status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'PENDING')",
+            params![transaction_id, store_id, product_id, movement_type, quantity_delta, occurred_at, now, user_id, device_id, stock_bucket, customer_name],
         );
     }
 
@@ -2910,6 +2934,7 @@ pub fn apply_restore_background(
             user_id: input.user_id,
             device_id: input.device_id,
             reference_number: input.reference_number,
+            customer_name: None,
             reason_code: input.supplier,
             transfer_id: None,
             purchase_order_id: None,
@@ -2982,13 +3007,19 @@ pub fn apply_restore_background(
         let transaction_id = generate_id("TX");
         let now = now_iso();
         let quantity_delta = -input.quantity; // SALE is a negative delta
+        let customer_name = input
+            .customer_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
 
         // Use a transaction to batch all writes into a single fsync
         let tx = conn.transaction().map_err(|e| format!("Failed to begin transaction: {}", e))?;
 
         // Insert SALE transaction (FR-MOV-002, Section 13.2)
         tx.execute(
-            "INSERT INTO inventory_transactions (transaction_id, store_id, product_id, movement_type, stock_bucket, quantity_delta, occurred_at, recorded_at, user_id, device_id, reference_number, sync_status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO inventory_transactions (transaction_id, store_id, product_id, movement_type, stock_bucket, quantity_delta, occurred_at, recorded_at, user_id, device_id, reference_number, customer_name, sync_status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 transaction_id,
                 input.store_id,
@@ -3001,6 +3032,7 @@ pub fn apply_restore_background(
                 input.user_id,
                 input.device_id,
                 input.reference_number,
+                customer_name,
                 "PENDING"
             ],
         )
@@ -3033,7 +3065,8 @@ pub fn apply_restore_background(
             "occurred_at": now,
             "user_id": input.user_id,
             "device_id": input.device_id,
-            "reference_number": input.reference_number
+            "reference_number": input.reference_number,
+            "customer_name": customer_name
         }))
         .map_err(|e| format!("Failed to prepare sync data: {}", e))?;
 
@@ -3081,6 +3114,7 @@ pub fn apply_restore_background(
             user_id: input.user_id,
             device_id: input.device_id,
             reference_number: input.reference_number,
+            customer_name,
             reason_code: None,
             transfer_id: None,
             purchase_order_id: None,
@@ -3296,6 +3330,7 @@ pub fn apply_restore_background(
             user_id: input.user_id,
             device_id: input.device_id,
             reference_number: input.reference_number,
+            customer_name: None,
             reason_code: input.reason,
             transfer_id: None,
             purchase_order_id: None,
@@ -3488,6 +3523,7 @@ pub fn apply_restore_background(
                 user_id: input.user_id.clone(),
                 device_id: input.device_id.clone(),
                 reference_number: None,
+                customer_name: None,
                 reason_code: Some(reason_clean.clone()),
                 transfer_id: None,
                 purchase_order_id: None,
@@ -3509,6 +3545,7 @@ pub fn apply_restore_background(
                 user_id: input.user_id,
                 device_id: input.device_id,
                 reference_number: None,
+                customer_name: None,
                 reason_code: Some(reason_clean),
                 transfer_id: None,
                 purchase_order_id: None,
@@ -3560,7 +3597,7 @@ pub fn apply_restore_background(
         let conn = get_conn()?;
 
         let mut stmt = conn
-            .prepare("SELECT transaction_id, store_id, product_id, movement_type, stock_bucket, quantity_delta, occurred_at, recorded_at, user_id, device_id, reference_number, reason_code, transfer_id, purchase_order_id, batch_id, client_sequence, sync_status, server_accepted_at, original_transaction_id FROM inventory_transactions ORDER BY occurred_at DESC")
+            .prepare("SELECT transaction_id, store_id, product_id, movement_type, stock_bucket, quantity_delta, occurred_at, recorded_at, user_id, device_id, reference_number, reason_code, transfer_id, purchase_order_id, batch_id, client_sequence, sync_status, server_accepted_at, original_transaction_id, customer_name FROM inventory_transactions ORDER BY occurred_at DESC")
             .map_err(|e| format!("Failed to prepare database query: {}", e))?;
 
         let txn_iter = stmt
@@ -3577,6 +3614,7 @@ pub fn apply_restore_background(
                     user_id: row.get(8)?,
                     device_id: row.get(9)?,
                     reference_number: row.get(10)?,
+                    customer_name: row.get(19)?,
                     reason_code: row.get(11)?,
                     transfer_id: row.get(12)?,
                     purchase_order_id: row.get(13)?,
@@ -4165,6 +4203,7 @@ pub fn apply_restore_background(
             user_id: input.user_id,
             device_id: input.device_id,
             reference_number: ref_num,
+            customer_name: None,
             reason_code: Some(reason_clean),
             transfer_id: None,
             purchase_order_id: None,
@@ -4319,6 +4358,7 @@ pub fn apply_restore_background(
             user_id,
             device_id,
             reference_number: input.reference_number,
+            customer_name: None,
             reason_code: input.reason_code,
             transfer_id: None,
             purchase_order_id: None,
@@ -6888,6 +6928,20 @@ mod tests {
             .unwrap_or(false);
         assert!(has_column, "users.assigned_store_id is missing");
 
+        // 0009: sale receipts carry an optional customer name.
+        let has_customer_name: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('inventory_transactions') WHERE name = 'customer_name')",
+                [],
+                |row| row.get::<_, i32>(0),
+            )
+            .map(|c| c > 0)
+            .unwrap_or(false);
+        assert!(
+            has_customer_name,
+            "inventory_transactions.customer_name is missing"
+        );
+
         // The snapshot triggers must actually fire, not merely exist.
         conn.execute(
             "INSERT INTO stores (id, code, name, is_active, created_at, updated_at)
@@ -6917,7 +6971,7 @@ mod tests {
         assert_eq!(snapshot, 1, "snapshot trigger did not maintain daily_stock_snapshot");
 
         // The bootstrap must record the revision the canonical chain is at, so
-        // `alembic upgrade head` does not replay 0001-0008 over this database.
+        // `alembic upgrade head` does not replay earlier revisions over this database.
         let stamped: String = conn
             .query_row("SELECT version_num FROM alembic_version", [], |row| row.get(0))
             .expect("alembic_version row");

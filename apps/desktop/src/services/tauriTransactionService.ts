@@ -26,6 +26,7 @@ interface SellStockInput {
   product_id: string;
   quantity: number;
   reference_number?: string;
+  customer_name?: string;
   user_id: string;
   device_id: string;
 }
@@ -180,6 +181,7 @@ export async function sellStock(input: CreateTransactionInput): Promise<Inventor
         product_id: input.product_id,
         quantity: input.quantity,
         reference_number: input.reference_number,
+        customer_name: input.customer_name,
         user_id: input.user_id,
         device_id: input.device_id,
       };

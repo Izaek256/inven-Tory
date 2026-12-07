@@ -18,6 +18,7 @@ interface TransactionItem {
   user_id: number;
   device_id: string;
   reference_number: string | null;
+  customer_name?: string | null;
   reason_code: string | null;
   sync_status: string;
   server_accepted_at: string | null;
@@ -91,6 +92,7 @@ export const TransactionsView: React.FC = () => {
               user_id: Number(t.user_id),
               device_id: t.device_id,
               reference_number: t.reference_number,
+              customer_name: t.customer_name,
               reason_code: t.reason_code,
               sync_status: t.sync_status,
               server_accepted_at: t.server_accepted_at,
@@ -129,6 +131,7 @@ export const TransactionsView: React.FC = () => {
             user_id: Number(t.user_id),
             device_id: t.device_id,
             reference_number: t.reference_number,
+            customer_name: t.customer_name,
             reason_code: t.reason_code,
             sync_status: t.sync_status,
             server_accepted_at: t.server_accepted_at,
@@ -253,6 +256,12 @@ export const TransactionsView: React.FC = () => {
       header: 'Reference',
       render: (tx) => tx.reference_number ?? '—',
       accessor: (tx) => tx.reference_number,
+    },
+    {
+      key: 'customer_name',
+      header: 'Customer',
+      render: (tx) => tx.customer_name ?? '—',
+      accessor: (tx) => tx.customer_name ?? '',
     },
     {
       key: 'sync_status',

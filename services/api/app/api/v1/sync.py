@@ -321,6 +321,7 @@ class TransactionPushItem(BaseModel):
     device_id: str = Field(..., min_length=1, max_length=36)
     stock_bucket: str = Field(default="AVAILABLE", max_length=50)
     reference_number: str | None = None
+    customer_name: str | None = None
     reason_code: str | None = None
     transfer_id: str | None = None
     purchase_order_id: str | None = None
@@ -571,6 +572,7 @@ async def push_events(
                     device_id=item.device_id,
                     stock_bucket=item.stock_bucket,
                     reference_number=item.reference_number,
+                    customer_name=(item.customer_name or "").strip() or None,
                     reason_code=item.reason_code,
                     transfer_id=item.transfer_id,
                     purchase_order_id=item.purchase_order_id,
@@ -940,6 +942,7 @@ async def restore_important(
                 "user_id": str(t.user_id) if t.user_id is not None else "1",
                 "device_id": str(t.device_id) if t.device_id else "unknown",
                 "stock_bucket": t.stock_bucket,
+                "customer_name": t.customer_name,
             }
             for t in recent_history
         ],
@@ -1012,6 +1015,7 @@ async def restore_background(
                 "user_id": str(t.user_id) if t.user_id is not None else "1",
                 "device_id": str(t.device_id) if t.device_id else "unknown",
                 "stock_bucket": t.stock_bucket,
+                "customer_name": t.customer_name,
             }
             for t in historical_transactions
         ],

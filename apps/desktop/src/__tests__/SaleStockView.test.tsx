@@ -1,18 +1,12 @@
 /**
- * SaleStockView frontend tests — Issue 07 acceptance criteria (grid UI).
+ * SaleStockView frontend tests — Issue 07 acceptance criteria (receipt entry).
  *
- * AT-001: operator selects a product via the grid, commits the row →
- *         sellStock is called with correct args; success banner is shown.
- * AT-012: sellStock rejects with "Insufficient stock" → error banner shown,
- *         no success banner.
- *
- * The grid keyboard model under test:
- *   - Product field is the first column; right panel shows matching items.
- *   - Clicking an item in the panel (or pressing Enter when highlighted)
- *     fills the product field and moves focus to Qty.
- *   - Pressing Enter on Receipt No. (last field) commits the row.
- *   - Arrow Up/Down change the panel highlight index; they do NOT move
- *     between grid rows.
+ * The new flow:
+ *   - Receipt No. (required) → Customer Name (optional) → item rows.
+ *   - Rows hold Product + Qty only; Enter commits a row in memory.
+ *   - Nothing is persisted until the receipt is saved (Enter on an empty
+ *     product in the last blank row, or Shift+Enter from anywhere).
+ *   - Shift+Backspace walks back field by field; Esc twice discards.
  */
 
 import { screen, fireEvent, waitFor, act } from '@testing-library/react';
@@ -43,7 +37,6 @@ vi.mock('@tauri-apps/plugin-store', () => ({
   ),
 }));
 
-// Mock StoreContext to provide activeStoreId
 const mockStoreContextValue = {
   activeStoreId: 'STORE-A',
   setActiveStoreId: vi.fn(),
@@ -117,7 +110,7 @@ function makeSaleTx(overrides: Partial<InventoryTransaction> = {}): InventoryTra
     recorded_at: new Date().toISOString(),
     user_id: 'TEST-USER-123',
     device_id: 'TEST-DEVICE-456',
-    reference_number: null,
+    reference_number: '100045',
     reason_code: null,
     transfer_id: null,
     purchase_order_id: null,
@@ -132,71 +125,71 @@ function makeSaleTx(overrides: Partial<InventoryTransaction> = {}): InventoryTra
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
 
-/**
- * Renders the view, waits for stores + products to load, then simulates:
- *  1. Clicking the product suggestion in the panel (which fills the product field)
- *  2. Setting the quantity field value
- *  3. Pressing Enter on the Receipt No. field to commit the row
- */
-async function setupAndCommitRow(qty: number = 1): Promise<void> {
+async function renderView(): Promise<void> {
   renderWithProviders(<SaleStockView />);
-
-  // Wait for the live-search-panel to populate (allProducts loaded)
   await waitFor(() => {
     expect(screen.getByTestId('live-search-panel')).toBeInTheDocument();
+    expect(screen.getByTestId(`search-result-${MOCK_PRODUCT.id}`)).toBeInTheDocument();
+  });
+}
+
+async function enterHeader(receipt = '100045', customer = ''): Promise<void> {
+  const receiptInput = screen.getByTestId('sale-receipt-number');
+  fireEvent.change(receiptInput, { target: { value: receipt } });
+  await act(async () => {
+    fireEvent.keyDown(receiptInput, { key: 'Enter', code: 'Enter' });
   });
 
-  // Simulate typing in the product field (row 0)
-  const productCell = screen.getByTestId('cell-0-product');
-  act(() => {
-    fireEvent.focus(productCell);
-    fireEvent.change(productCell, { target: { value: 'Hisense' } });
+  await waitFor(() => {
+    expect(document.activeElement).toBe(screen.getByTestId('sale-customer-name'));
   });
 
-  // Wait for search results
+  const customerInput = screen.getByTestId('sale-customer-name');
+  if (customer) fireEvent.change(customerInput, { target: { value: customer } });
+  await act(async () => {
+    fireEvent.keyDown(customerInput, { key: 'Enter', code: 'Enter' });
+  });
+
+  await waitFor(() => {
+    expect(document.activeElement).toBe(screen.getByTestId('cell-0-product'));
+  });
+}
+
+/** Picks the mock product into row `rowIndex`, sets qty, commits the row. */
+async function addItem(qty: number = 1, rowIndex: number = 0): Promise<void> {
+  const productCell = screen.getByTestId(`cell-${rowIndex}-product`);
+  fireEvent.focus(productCell);
+  fireEvent.change(productCell, { target: { value: 'Hisense' } });
+
   await waitFor(() => {
     expect(screen.getByTestId(`search-result-${MOCK_PRODUCT.id}`)).toBeInTheDocument();
   });
 
-  // Click the product in the panel
   act(() => {
     fireEvent.click(screen.getByTestId(`search-result-${MOCK_PRODUCT.id}`));
   });
 
-  // Set quantity
   await waitFor(() => {
-    const qtyCell = screen.getByTestId('cell-0-quantity');
-    expect(document.activeElement === qtyCell || qtyCell).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByTestId(`cell-${rowIndex}-quantity`));
   });
 
-  const qtyCell = screen.getByTestId('cell-0-quantity');
-  act(() => {
-    fireEvent.change(qtyCell, { target: { value: String(qty) } });
-  });
-
-  // Press Enter on quantity to go to Receipt No.
-  act(() => {
+  const qtyCell = screen.getByTestId(`cell-${rowIndex}-quantity`);
+  fireEvent.change(qtyCell, { target: { value: String(qty) } });
+  await act(async () => {
     fireEvent.keyDown(qtyCell, { key: 'Enter', code: 'Enter' });
   });
+}
 
-  // Fill in the receipt number
-  const receiptCell = screen.getByTestId('cell-0-reference_number');
-  await waitFor(() => {
-    expect(receiptCell).toBeInTheDocument();
-  });
-  act(() => {
-    fireEvent.change(receiptCell, { target: { value: 'RCP-TEST-001' } });
-  });
-
-  // Press Enter on Receipt No. to commit
+async function saveFromBlankRow(rowIndex: number = 1): Promise<void> {
+  const blankProduct = screen.getByTestId(`cell-${rowIndex}-product`);
   await act(async () => {
-    fireEvent.keyDown(receiptCell, { key: 'Enter', code: 'Enter' });
+    fireEvent.keyDown(blankProduct, { key: 'Enter', code: 'Enter' });
   });
 }
 
 // ─── Test suite ────────────────────────────────────────────────────────────────
 
-describe('SaleStockView — Issue 07 Acceptance Criteria (grid UI)', (): void => {
+describe('SaleStockView — receipt entry flow', (): void => {
   beforeEach((): void => {
     vi.restoreAllMocks();
     Object.defineProperty(window, '__TAURI_INTERNALS__', {
@@ -209,6 +202,8 @@ describe('SaleStockView — Issue 07 Acceptance Criteria (grid UI)', (): void =>
     vi.spyOn(tauriProductService, 'getProducts').mockResolvedValue([MOCK_PRODUCT]);
     vi.spyOn(tauriProductService, 'getProductsByStore').mockResolvedValue([MOCK_PRODUCT]);
     vi.spyOn(tauriProductService, 'searchProductsFts5').mockResolvedValue([MOCK_PRODUCT]);
+    vi.spyOn(tauriTransactionService, 'getLocalTransactions').mockResolvedValue([]);
+    vi.spyOn(tauriTransactionService, 'sellStock').mockResolvedValue(makeSaleTx());
     vi.spyOn(tauriTransactionService, 'getStockBalance').mockResolvedValue({
       id: 'SB-STORE-A-PROD-001-AVAILABLE',
       store_id: 'STORE-A',
@@ -217,69 +212,50 @@ describe('SaleStockView — Issue 07 Acceptance Criteria (grid UI)', (): void =>
       quantity: 6,
       updated_at: new Date().toISOString(),
     });
-    vi.spyOn(tauriTransactionService, 'updateTransaction').mockResolvedValue(
-      makeSaleTx({
-        quantity_delta: -1,
-      }),
-    );
-    vi.spyOn(tauriTransactionService, 'deleteTransaction').mockResolvedValue();
   });
 
   // ─── Render checks ────────────────────────────────────────────────────────
 
-  it('renders the sale-stock-view container', async (): Promise<void> => {
+  it('renders the sale-stock-view container and receipt header', async (): Promise<void> => {
     renderWithProviders(<SaleStockView />);
     expect(screen.getByTestId('sale-stock-view')).toBeInTheDocument();
+    expect(screen.getByTestId('sale-receipt-number')).toBeInTheDocument();
+    expect(screen.getByTestId('sale-customer-name')).toBeInTheDocument();
+    expect(screen.getByTestId('sale-shortcut-hints').textContent).toContain('Shift+Backspace');
+    expect(screen.getByTestId('sale-footer-summary').textContent).toContain('0 items committed');
   });
 
-  it('renders the grid with 9 numbered rows', async (): Promise<void> => {
-    renderWithProviders(<SaleStockView />);
-    await waitFor(() => {
-      expect(screen.getByTestId('sale-grid')).toBeInTheDocument();
-    });
-    // Each row has a product cell: cell-0-product … cell-8-product
-    for (let i = 0; i < 9; i++) {
-      expect(screen.getByTestId(`cell-${i}-product`)).toBeInTheDocument();
-    }
-  });
+  it('starts with one empty row and adds a row after each commit', async (): Promise<void> => {
+    await renderView();
+    await enterHeader();
 
-  it('right panel is visible on mount and shows all products (not empty)', async (): Promise<void> => {
-    renderWithProviders(<SaleStockView />);
+    expect(screen.getByTestId('cell-0-product')).toBeInTheDocument();
+    expect(screen.queryByTestId('cell-1-product')).not.toBeInTheDocument();
+
+    await addItem(1, 0);
+
+    expect(screen.getByTestId('cell-0-product')).toBeDisabled();
+    expect(screen.getByTestId('cell-1-product')).toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.getByTestId('live-search-panel')).toBeInTheDocument();
-    });
-    // The panel should show the product without the user typing anything
-    await waitFor(() => {
-      expect(screen.getByTestId(`search-result-${MOCK_PRODUCT.id}`)).toBeInTheDocument();
+      expect(document.activeElement).toBe(screen.getByTestId('cell-1-product'));
     });
   });
 
   it('live panel filters as the user types in the product field', async (): Promise<void> => {
-    renderWithProviders(<SaleStockView />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('live-search-panel')).toBeInTheDocument();
-    });
+    await renderView();
+    await enterHeader();
 
     const productCell = screen.getByTestId('cell-0-product');
-    act(() => {
-      fireEvent.focus(productCell);
-      fireEvent.change(productCell, { target: { value: 'His' } });
-    });
+    fireEvent.focus(productCell);
+    fireEvent.change(productCell, { target: { value: 'His' } });
 
     await waitFor(() => {
       expect(screen.getByTestId(`search-result-${MOCK_PRODUCT.id}`)).toBeInTheDocument();
     });
 
-    // Local-hit fast path: the store-scoped list already contains the match,
-    // so no backend round-trip is scheduled (freeze fix — a fast typist never
-    // queues one IPC per keystroke).
     expect(tauriProductService.searchProductsFts5).not.toHaveBeenCalled();
 
-    // A query the local list cannot match still reaches the backend.
-    act(() => {
-      fireEvent.change(productCell, { target: { value: 'Hisensezzz' } });
-    });
+    fireEvent.change(productCell, { target: { value: 'Hisensezzz' } });
     await waitFor(
       () => {
         expect(tauriProductService.searchProductsFts5).toHaveBeenCalledWith(
@@ -291,186 +267,217 @@ describe('SaleStockView — Issue 07 Acceptance Criteria (grid UI)', (): void =>
     );
   });
 
-  // ─── AT-001: sell 1 unit successfully ────────────────────────────────────
+  // ─── Header validation ────────────────────────────────────────────────────
 
-  it('AT-001: sells 1 unit successfully and shows success confirmation', async (): Promise<void> => {
-    vi.spyOn(tauriTransactionService, 'sellStock').mockResolvedValueOnce(makeSaleTx());
+  it('requires a receipt number before entering rows', async (): Promise<void> => {
+    await renderView();
 
-    await setupAndCommitRow(1);
-
-    await waitFor(() => {
-      expect(screen.getByText('Recorded! Transaction saved.')).toBeInTheDocument();
+    const receiptInput = screen.getByTestId('sale-receipt-number');
+    await act(async () => {
+      fireEvent.keyDown(receiptInput, { key: 'Enter', code: 'Enter' });
     });
 
-    expect(tauriTransactionService.sellStock).toHaveBeenCalledOnce();
-    const callArg = vi.mocked(tauriTransactionService.sellStock).mock.calls[0][0];
-    expect(callArg.store_id).toBe('STORE-A');
-    expect(callArg.product_id).toBe('PROD-001');
-    expect(callArg.quantity).toBe(1);
-    expect(callArg.movement_type).toBe('SALE');
-    expect(callArg.user_id).toBe('TEST-USER-123');
-    expect(callArg.device_id).toBe('TEST-DEVICE-456');
-  });
-
-  it('AT-001: committed row is dimmed (opacity) after commit', async (): Promise<void> => {
-    vi.spyOn(tauriTransactionService, 'sellStock').mockResolvedValueOnce(makeSaleTx());
-
-    await setupAndCommitRow(1);
-
-    await waitFor(() => {
-      expect(screen.getByText('Recorded! Transaction saved.')).toBeInTheDocument();
-    });
-
-    // The committed row's product input should be disabled
-    const productCell = screen.getByTestId('cell-0-product');
-    expect(productCell).toBeDisabled();
-  });
-
-  // ─── AT-012: insufficient stock rejection ─────────────────────────────────
-
-  it('AT-012: rejects sale when stock is insufficient and shows error', async (): Promise<void> => {
-    vi.spyOn(tauriTransactionService, 'sellStock').mockRejectedValueOnce(
-      new Error('Insufficient stock. Available quantity: 6. Cannot sell 10 units.'),
+    expect(screen.getByTestId('sale-error-banner').textContent).toContain(
+      'Receipt No. is required.',
     );
+    expect(receiptInput).toBe(document.activeElement);
+  });
 
-    await setupAndCommitRow(10);
+  it('keeps receipt numbers numeric', async (): Promise<void> => {
+    await renderView();
+    const receiptInput = screen.getByTestId('sale-receipt-number');
+
+    fireEvent.change(receiptInput, { target: { value: '12/34' } });
+    expect(receiptInput).toHaveValue('1234');
+
+    fireEvent.change(receiptInput, { target: { value: 'RCP-1' } });
+    expect(receiptInput).toHaveValue('1');
+  });
+
+  it('rejects a duplicate receipt number without clearing the field', async (): Promise<void> => {
+    vi.mocked(tauriTransactionService.getLocalTransactions).mockResolvedValue([
+      makeSaleTx({ reference_number: '100045' }),
+    ]);
+
+    await renderView();
+    const receiptInput = screen.getByTestId('sale-receipt-number');
+    fireEvent.change(receiptInput, { target: { value: '100045' } });
+    await act(async () => {
+      fireEvent.keyDown(receiptInput, { key: 'Enter', code: 'Enter' });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('sale-error-banner').textContent).toContain('already exists');
+    });
+    expect(receiptInput).toHaveValue('100045');
+    expect(tauriTransactionService.sellStock).not.toHaveBeenCalled();
+  });
+
+  it('locks the receipt header while rows are active', async (): Promise<void> => {
+    await renderView();
+    await enterHeader();
+
+    expect(screen.getByTestId('sale-receipt-number')).toBeDisabled();
+    expect(screen.getByTestId('sale-customer-name')).toBeDisabled();
+  });
+
+  // ─── Deferred save ────────────────────────────────────────────────────────
+
+  it('does not persist anything until the receipt is saved', async (): Promise<void> => {
+    vi.spyOn(tauriTransactionService, 'sellStock').mockResolvedValue(makeSaleTx());
+
+    await renderView();
+    await enterHeader('100045', 'Jane Doe');
+    await addItem(2, 0);
+
+    expect(tauriTransactionService.sellStock).not.toHaveBeenCalled();
+    expect(screen.getByTestId('sale-footer-summary').textContent).toContain('1 item committed');
+    expect(screen.getByTestId('sale-footer-summary').textContent).toContain('2 units total');
+  });
+
+  it('saves every row with the receipt and customer name from the header', async (): Promise<void> => {
+    vi.spyOn(tauriTransactionService, 'sellStock').mockResolvedValue(makeSaleTx());
+
+    await renderView();
+    await enterHeader('100045', 'Jane Doe');
+    await addItem(2, 0);
+    await addItem(1, 1);
+    await saveFromBlankRow(2);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('sale-success-banner')).toBeInTheDocument();
+    });
+
+    const success = screen.getByTestId('sale-success-banner').textContent ?? '';
+    expect(success).toContain('100045');
+    expect(success).toContain('2 items');
+    expect(success).toContain('3 units');
+
+    expect(tauriTransactionService.sellStock).toHaveBeenCalledTimes(2);
+    for (const call of vi.mocked(tauriTransactionService.sellStock).mock.calls) {
+      expect(call[0].store_id).toBe('STORE-A');
+      expect(call[0].product_id).toBe('PROD-001');
+      expect(call[0].movement_type).toBe('SALE');
+      expect(call[0].reference_number).toBe('100045');
+      expect(call[0].customer_name).toBe('Jane Doe');
+      expect(call[0].user_id).toBe('TEST-USER-123');
+      expect(call[0].device_id).toBe('TEST-DEVICE-456');
+    }
+  });
+
+  it('Shift+Enter saves from any field', async (): Promise<void> => {
+    vi.spyOn(tauriTransactionService, 'sellStock').mockResolvedValue(makeSaleTx());
+
+    await renderView();
+    await enterHeader();
+    await addItem(1, 0);
+
+    await act(async () => {
+      fireEvent.keyDown(screen.getByTestId('cell-1-product'), {
+        key: 'Enter',
+        code: 'Enter',
+        shiftKey: true,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('sale-success-banner')).toBeInTheDocument();
+    });
+    expect(tauriTransactionService.sellStock).toHaveBeenCalledOnce();
+  });
+
+  // ─── Stock rejection ──────────────────────────────────────────────────────
+
+  it('rejects the receipt when stock is insufficient and shows no success banner', async (): Promise<void> => {
+    vi.spyOn(tauriTransactionService, 'sellStock').mockResolvedValue(makeSaleTx());
+
+    await renderView();
+    await enterHeader();
+    await addItem(10, 0);
+    await saveFromBlankRow();
 
     await waitFor(() => {
       expect(screen.getByTestId('sale-error-banner')).toBeInTheDocument();
     });
 
-    const errorText = screen.getByTestId('sale-error-banner').textContent;
+    const errorText = screen.getByTestId('sale-error-banner').textContent ?? '';
     expect(errorText).toContain('Insufficient stock');
     expect(errorText).toContain('6');
     expect(errorText).not.toMatch(/undefined/i);
+    expect(screen.queryByTestId('sale-success-banner')).not.toBeInTheDocument();
+    expect(tauriTransactionService.sellStock).not.toHaveBeenCalled();
   });
 
-  it('AT-012: no success banner shown when sale is rejected', async (): Promise<void> => {
-    vi.spyOn(tauriTransactionService, 'sellStock').mockRejectedValueOnce(
-      new Error('Insufficient stock. Available quantity: 6. Cannot sell 10 units.'),
-    );
+  // ─── Keyboard navigation / discard ────────────────────────────────────────
 
-    await setupAndCommitRow(10);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('sale-error-banner')).toBeInTheDocument();
-    });
-
-    expect(screen.queryByText('Recorded! Transaction saved.')).not.toBeInTheDocument();
-  });
-
-  // ─── P1: optimistic UI + rollback ─────────────────────────────────────────
-
-  it('optimistic UI: row commits before the server responds, then confirms', async (): Promise<void> => {
-    let resolveSell!: (value: ReturnType<typeof makeSaleTx>) => void;
-    const pending = new Promise<ReturnType<typeof makeSaleTx>>((resolve) => {
-      resolveSell = resolve;
-    });
-    vi.spyOn(tauriTransactionService, 'sellStock').mockReturnValueOnce(pending);
-
-    await setupAndCommitRow(1);
-
-    // Optimistic: the row is already committed while the request is in flight.
-    await waitFor(() => {
-      expect(screen.getByTestId('cell-0-product')).toBeDisabled();
-    });
-    // No success confirmation yet — the server has not answered.
-    expect(screen.queryByText('Recorded! Transaction saved.')).not.toBeInTheDocument();
-
-    // Server confirms → success toast appears, row stays committed.
-    await act(async () => {
-      resolveSell(makeSaleTx());
-    });
-    await waitFor(() => {
-      expect(screen.getByText('Recorded! Transaction saved.')).toBeInTheDocument();
-    });
-    expect(screen.getByTestId('cell-0-product')).toBeDisabled();
-  });
-
-  it('optimistic UI: rolls back the committed row when the server rejects', async (): Promise<void> => {
-    vi.spyOn(tauriTransactionService, 'sellStock').mockRejectedValueOnce(
-      new Error('Insufficient stock. Available quantity: 6. Cannot sell 10 units.'),
-    );
-
-    await setupAndCommitRow(10);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('sale-error-banner')).toBeInTheDocument();
-    });
-
-    // Rollback: the row must be editable again so the operator can retry.
-    await waitFor(() => {
-      expect(screen.getByTestId('cell-0-product')).not.toBeDisabled();
-    });
-    expect(screen.queryByText('Recorded! Transaction saved.')).not.toBeInTheDocument();
-    expect(screen.getByTestId('cell-0-quantity')).not.toBeDisabled();
-  });
-
-  // ─── Arrow key model ───────────────────────────────────────────────────────
-
-  it('Arrow Down in product field increases panel highlight, does not move row focus', async (): Promise<void> => {
-    renderWithProviders(<SaleStockView />);
-    await waitFor(() => {
-      expect(screen.getByTestId('live-search-panel')).toBeInTheDocument();
-    });
-    await waitFor(() => {
-      // Panel must have at least one item
-      expect(screen.getByTestId(`search-result-${MOCK_PRODUCT.id}`)).toBeInTheDocument();
-    });
+  it('Arrow Down changes the panel highlight without leaving the product field', async (): Promise<void> => {
+    await renderView();
+    await enterHeader();
 
     const productCell = screen.getByTestId('cell-0-product');
     act(() => {
       fireEvent.focus(productCell);
     });
-
     act(() => {
       fireEvent.keyDown(productCell, { key: 'ArrowDown', code: 'ArrowDown' });
     });
 
-    // Row 1's product field must NOT be focused (arrow down must not leave row 0)
-    const row1ProductCell = screen.getByTestId('cell-1-product');
-    expect(document.activeElement).not.toBe(row1ProductCell);
-    // Row 0's product field should remain the focused element (or be in the grid container)
     expect(document.activeElement).toBe(productCell);
   });
 
-  // ─── Keyboard flow: Backspace on empty field ───────────────────────────────
+  it('Shift+Backspace returns focus to the previous field', async (): Promise<void> => {
+    await renderView();
+    await enterHeader();
 
-  it('Backspace on empty Qty returns focus to Product field', async (): Promise<void> => {
-    renderWithProviders(<SaleStockView />);
-    await waitFor(() => {
-      expect(screen.getByTestId('sale-grid')).toBeInTheDocument();
-    });
-
-    // Navigate to qty field by pressing Enter on product
     const productCell = screen.getByTestId('cell-0-product');
-    act(() => {
-      fireEvent.focus(productCell);
-      fireEvent.change(productCell, { target: { value: 'Hisense' } });
-    });
-
+    fireEvent.focus(productCell);
+    fireEvent.change(productCell, { target: { value: 'Hisense' } });
     await waitFor(() => {
       expect(screen.getByTestId(`search-result-${MOCK_PRODUCT.id}`)).toBeInTheDocument();
     });
-
     act(() => {
       fireEvent.click(screen.getByTestId(`search-result-${MOCK_PRODUCT.id}`));
     });
 
-    // Clear the qty and press Backspace
-    await waitFor(() => {
-      expect(screen.getByTestId('cell-0-quantity')).toBeDefined();
-    });
     const qtyCell = screen.getByTestId('cell-0-quantity');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(qtyCell);
+    });
     act(() => {
-      fireEvent.focus(qtyCell);
-      fireEvent.change(qtyCell, { target: { value: '' } });
-      fireEvent.keyDown(qtyCell, { key: 'Backspace', code: 'Backspace' });
+      fireEvent.keyDown(qtyCell, {
+        key: 'Backspace',
+        code: 'Backspace',
+        shiftKey: true,
+      });
     });
 
-    // Focus should return to the product cell
     await waitFor(() => {
       expect(document.activeElement).toBe(productCell);
     });
+  });
+
+  it('Esc twice discards the in-memory receipt', async (): Promise<void> => {
+    vi.spyOn(tauriTransactionService, 'sellStock').mockResolvedValue(makeSaleTx());
+
+    await renderView();
+    await enterHeader('100045', 'Jane Doe');
+    await addItem(2, 0);
+
+    const active = screen.getByTestId('cell-1-product');
+    act(() => {
+      fireEvent.keyDown(active, { key: 'Escape', code: 'Escape' });
+    });
+    expect(screen.getByTestId('sale-error-banner').textContent).toContain('Press Esc again');
+
+    await act(async () => {
+      fireEvent.keyDown(active, { key: 'Escape', code: 'Escape' });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('sale-receipt-number')).toHaveValue('');
+    });
+    expect(screen.getByTestId('sale-customer-name')).toHaveValue('');
+    expect(screen.getByTestId('sale-footer-summary').textContent).toContain('0 items committed');
+    expect(tauriTransactionService.sellStock).not.toHaveBeenCalled();
   });
 });
