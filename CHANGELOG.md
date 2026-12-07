@@ -4,6 +4,25 @@ All notable changes to invenTory are documented in this file. This project adher
 
 ## [Unreleased]
 
+## [1.3.7] — 2026-12-07
+
+### Added — Sale / Issue Receipt Entry
+
+- **One receipt header for the whole sale** — Receipt No. (required, digits only, duplicate-checked per store) and Customer Name (optional) are typed once, then locked while item rows are entered; Shift+Backspace reopens them.
+- **Product + Qty rows only** — the per-row Receipt No. column is gone. Enter commits a row in memory and adds the next one; committed rows show a check and can be removed.
+- **Deferred save** — nothing reaches SQLite, the outbox or sync until the receipt is saved. Enter on an empty product in the last blank row, or Shift+Enter from anywhere, runs the existing per-row `sellStock` path with the same validation and stock updates. Esc twice discards the in-memory receipt.
+- **Shortcut hint bar and footer summary** — the key hints are pinned to the bottom of the entry area so they do not take space from the item rows or overlap any component, and the footer shows committed item and total unit counts. The Sale view no longer scrolls as a page; only the row list scrolls internally when it grows.
+- **Optional `customer_name`** — stored next to `reference_number` on every sale row in local SQLite, the Rust outbox payload, the sync push wire format, and Postgres. Shown in the transaction ledger and the session entry log.
+
+### Database
+
+- Local SQLite `0009_add_customer_name` (with a guarded `ALTER TABLE` for existing desktop databases) and server Alembic `0008_add_customer_name`. Both columns are nullable, so existing rows and older clients keep working.
+
+### Tooling
+
+- **No floating UI Lab button** — the desktop app no longer shows an entry button over the running UI. The development-only gallery remains available with Ctrl/Cmd+Shift+L and the `?ui-lab=1` / `?ui-lab=<entry-id>` deep links.
+- All workspace versions aligned at 1.3.7: `package.json` (root + desktop/web/mobile/ui/shared-types), `tauri.conf.json`, `Cargo.toml`, `package-lock.json`, the three `.env.example` files, the Sidebar rail badge, GenesisWizard footer and the LoginView version assertion.
+
 ## [1.3.6] — 2026-11-03
 
 ### Fixed — Splash Centering & UI Lab Entry

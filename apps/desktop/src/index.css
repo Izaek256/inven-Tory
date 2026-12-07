@@ -519,6 +519,22 @@ html {
   background: var(--it-bg);
 }
 
+/* Fill layout: the view owns its scrolling so the page itself never scrolls.
+   Used by Sale / Issue, where the shortcut bar is pinned to the bottom. */
+.app-content--fill {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 16px;
+}
+
+.app-content--fill > .it-view-enter {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 /* ── View Header — reference .page-head ───────────────────────────────── */
 .view-header {
   display: flex;

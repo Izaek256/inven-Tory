@@ -1,17 +1,22 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { AlertCircle, ArrowUpCircle } from 'lucide-react';
+import { ArrowUpCircle } from 'lucide-react';
 import { searchProductsFts5, getProductsByStore } from '../services/tauriProductService';
 import {
   sellStock,
-  updateTransaction,
-  deleteTransaction,
+  getStockBalance,
+  getLocalTransactions,
 } from '../services/tauriTransactionService';
 import { Product } from '../types/product';
 import { CreateTransactionInput } from '../types/transaction';
-import { LinearGridEntry, GridFieldDef, GridRow, SearchResultItem, useToast } from '@invenTory/ui';
+import { SearchResultItem } from '@invenTory/ui';
 import { useActiveStore } from '../context/StoreContext';
+import {
+  SaleReceiptEntry,
+  SaleReceiptItem,
+  SaleShortcutHints,
+} from '../components/SaleReceiptEntry';
 
-// ─── Entry log (session-level committed rows) ─────────────────────────────────
+// ─── Entry log (receipts saved in this session) ───────────────────────────────
 
 interface EntryLogItem {
   id: string;
@@ -19,63 +24,30 @@ interface EntryLogItem {
   sku: string;
   quantity: number;
   referenceNumber: string | null;
+  customerName: string | null;
   timestamp: string;
 }
-
-// ─── Grid field definitions ───────────────────────────────────────────────────
-
-const FIELDS: GridFieldDef[] = [
-  {
-    id: 'product',
-    type: 'text',
-    label: 'Product',
-    placeholder: 'Scan or type product…',
-    required: true,
-  },
-  {
-    id: 'quantity',
-    type: 'number',
-    label: 'Qty',
-    defaultValue: 1,
-    min: 1,
-    required: true,
-  },
-  {
-    id: 'reference_number',
-    type: 'text',
-    label: 'Receipt No.',
-    placeholder: 'Receipt number (required)',
-    required: true,
-  },
-];
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
 export const SaleStockView: React.FC = () => {
   const { activeStoreId } = useActiveStore();
-  const { toast } = useToast();
-  const [error, setError] = useState<string | null>(null);
   const [entryLog, setEntryLog] = useState<EntryLogItem[]>([]);
 
   // Right-panel state: all products (shown by default) + live search results
   const [allProducts, setAllProducts] = useState<SearchResultItem[]>([]);
   const [searchResults, setSearchResults] = useState<SearchResultItem[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
 
   // Product lookup map: id → Product
   const [productMap, setProductMap] = useState<Map<string, Product>>(new Map());
-  // Name → id map for resolving the product when a row is committed
-  const [nameToId, setNameToId] = useState<Map<string, string>>(new Map());
 
   const [sessionUserId, setSessionUserId] = useState<string>('');
   const [sessionDeviceId, setSessionDeviceId] = useState<string>('');
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Monotonic sequence for in-flight backend searches: responses that come
-  // back after a newer search started are stale and must be ignored, so a
-  // slow FTS5 round-trip can never overwrite fresher results.
+  // back after a newer search started are stale and must be ignored.
   const searchSeqRef = useRef(0);
-
-  // Grid row ID → committed transaction_id (for edit/delete lookup)
-  const [committedTxnIds, setCommittedTxnIds] = useState<Map<string, string>>(new Map());
 
   // ── Session ──────────────────────────────────────────────────────────────
 
@@ -107,13 +79,10 @@ export const SaleStockView: React.FC = () => {
     void loadSession();
   }, []);
 
-  // ── All products (right-panel default, store-scoped — Task E) ──────────────
+  // ── All products (right-panel default, store-scoped) ─────────────────────
 
   const loadAllProducts = useCallback(async (storeIdOverride?: string): Promise<void> => {
-    // Drop the previous store's fetch state immediately so switching stores
-    // never shows stale items from the outgoing store.
     setSearchResults([]);
-    setCommittedTxnIds(new Map());
     const targetStoreId = storeIdOverride ?? activeStoreId;
     if (!targetStoreId) return;
     try {
@@ -132,13 +101,8 @@ export const SaleStockView: React.FC = () => {
       setAllProducts(items);
 
       const pMap = new Map<string, Product>();
-      const nMap = new Map<string, string>();
-      active.forEach((p) => {
-        pMap.set(p.id, p);
-        nMap.set(p.name, p.id);
-      });
+      active.forEach((p) => pMap.set(p.id, p));
       setProductMap(pMap);
-      setNameToId(nMap);
     } catch {
       // Silently fail — FTS5 search will still work
     }
@@ -151,8 +115,6 @@ export const SaleStockView: React.FC = () => {
   }, [loadAllProducts]);
 
   // Re-load products when the store changes via the global store-switch event.
-  // Uses the storeId from the event detail to avoid stale-closure bugs where
-  // the activeStoreId captured in the closure is the previous store's ID.
   useEffect(() => {
     const handler = (e: Event): void => {
       const storeId = (e as CustomEvent<{ storeId: string }>).detail?.storeId;
@@ -166,24 +128,20 @@ export const SaleStockView: React.FC = () => {
     };
   }, [loadAllProducts]);
 
-  // Clean up the debounced search timer on unmount so it doesn't fire after
-  // the view is gone — part of the "can't delete / app hangs" fix (the Rust
-  // self-deadlock is fixed in lib.rs; the frontend no longer schedules
-  // backend calls on an unmounted component).
+  // Clean up the debounced search timer on unmount.
   useEffect(() => {
     return () => {
       if (searchTimerRef.current) {
         clearTimeout(searchTimerRef.current);
       }
-      // Invalidate any in-flight backend response after unmount.
       searchSeqRef.current += 1;
     };
   }, []);
 
-  // ── Live search (instant local filter + 100 ms debounced backend FTS5) ─────
+  // ── Live search (instant local filter + 100 ms debounced backend FTS5) ────
 
   const handleProductSearch = useCallback(
-    (query: string, _rowIndex: number): void => {
+    (query: string): void => {
       const seq = ++searchSeqRef.current;
       if (searchTimerRef.current) {
         clearTimeout(searchTimerRef.current);
@@ -195,7 +153,6 @@ export const SaleStockView: React.FC = () => {
         return;
       }
 
-      // 1. Instant local filter on every keystroke (already store-scoped via allProducts)
       const localMatches = allProducts.filter(
         (p) =>
           p.label.toLowerCase().includes(q) ||
@@ -204,23 +161,14 @@ export const SaleStockView: React.FC = () => {
       );
       setSearchResults(localMatches);
 
-      // 2. Skip the backend round-trip when the local (store-scoped) filter
-      //    already has hits: the pane is served from allProducts and backend
-      //    results are re-filtered to those same ids anyway. Keeps a fast
-      //    typist from queueing one IPC per keystroke.
       if (localMatches.length > 0) {
         return;
       }
 
-      // 3. Debounced backend search — only reached on a local miss (typo /
-      //    no-match queries).
       searchTimerRef.current = setTimeout(async () => {
         try {
           const results = await searchProductsFts5(query, activeStoreId);
-          // Out-of-order guard: a newer search already owns the pane.
           if (seq !== searchSeqRef.current) return;
-          // FTS5 spans the whole catalogue — keep only products available in the
-          // active store so the pane never surfaces items from another store.
           const scopedIds = new Set(allProducts.map((p) => p.id));
           const scoped = results.filter((p) => p.is_active && scopedIds.has(p.id));
           setSearchResults(
@@ -240,11 +188,6 @@ export const SaleStockView: React.FC = () => {
             scoped.forEach((p) => next.set(p.id, p));
             return next;
           });
-          setNameToId((prev) => {
-            const next = new Map(prev);
-            scoped.forEach((p) => next.set(p.name, p.id));
-            return next;
-          });
         } catch {
           // If backend fails, localMatches is already rendered
         }
@@ -253,206 +196,153 @@ export const SaleStockView: React.FC = () => {
     [allProducts, activeStoreId],
   );
 
-  // ── Barcode scan (exact match → product auto-selected) ───────────────────
-
-  const handleBarcodeScan = useCallback(
-    async (barcode: string, _rowIndex: number): Promise<void> => {
-      if (!barcode.trim()) return;
-      const seq = ++searchSeqRef.current;
-      try {
-        const results = await searchProductsFts5(barcode, activeStoreId);
-        if (seq !== searchSeqRef.current) return;
-        const scopedIds = new Set(allProducts.map((p) => p.id));
-        const scoped = results.filter((p) => scopedIds.has(p.id));
-        const exact = scoped.find((p) => p.barcode === barcode || p.sku === barcode);
-        if (exact) {
-          setSearchResults([
-            {
-              id: exact.id,
-              label: exact.name,
-              subtitle: exact.model ?? undefined,
-              detail:
-                exact.stock_quantity !== null && exact.stock_quantity !== undefined
-                  ? `Qty: ${exact.stock_quantity}`
-                  : undefined,
-            },
-          ]);
-        }
-      } catch {
-        // Ignore scan errors
-      }
+  const handleSearchQueryChange = useCallback(
+    (query: string): void => {
+      setSearchQuery(query);
+      handleProductSearch(query);
     },
-    [allProducts, activeStoreId],
+    [handleProductSearch],
   );
 
-  const handleCommitRow = useCallback(
-    async (row: GridRow, _rowIndex: number): Promise<void> => {
-      setError(null);
-      if (!activeStoreId) {
-        setError('Please select a store from the header');
-        return;
+  // ── Product resolution (name / SKU / barcode — same store catalogue) ──────
+
+  const resolveProduct = useCallback(
+    (query: string): SearchResultItem | null => {
+      const q = query.trim().toLowerCase();
+      if (!q) return null;
+      for (const product of productMap.values()) {
+        if (
+          product.name.toLowerCase() === q ||
+          product.sku.toLowerCase() === q ||
+          (product.barcode && product.barcode.toLowerCase() === q)
+        ) {
+          return {
+            id: product.id,
+            label: product.name,
+            subtitle: product.model ?? undefined,
+          };
+        }
       }
+      return null;
+    },
+    [productMap],
+  );
 
-      const productName = String(row.values.product ?? '').trim();
-      if (!productName) {
-        setError('Please select a product');
-        return;
-      }
+  // ── Receipt validation + save ─────────────────────────────────────────────
 
-      // Phase 3 (Task F): receipt number is compulsory for Sale/Issue.
-      // Block commit with inline-style validation if it's missing.
-      const receiptNumber = String(row.values.reference_number ?? '').trim();
-      if (!receiptNumber) {
-        setError('A receipt number is required for Sale / Issue transactions.');
-        return;
-      }
-
-      // Resolve product: try name→id map first (populated from getProducts),
-      // then fall back to the search-result id stored in the row.
-      const productId = nameToId.get(productName) ?? String(row.values.product_id ?? '');
-      const product = productMap.get(productId);
-      if (!product) {
-        setError(`Product "${productName}" not found — please search and select from the panel`);
-        return;
-      }
-
-      const qty = Number(row.values.quantity ?? 1);
-      if (qty <= 0) {
-        setError('Quantity must be greater than 0');
-        return;
-      }
-
-      const input: CreateTransactionInput = {
-        store_id: activeStoreId,
-        product_id: product.id,
-        movement_type: 'SALE',
-        quantity: qty,
-        reference_number: receiptNumber,
-        user_id: sessionUserId,
-        device_id: sessionDeviceId,
-      };
-
-      // P1 optimistic commit: mark the row committed immediately, then
-      // confirm with the real transaction id or roll back on rejection.
-      const entryId = row.id;
-      const optimisticEntry: EntryLogItem = {
-        id: entryId,
-        productName: product.name,
-        sku: product.sku,
-        quantity: qty,
-        referenceNumber: input.reference_number ?? null,
-        timestamp: new Date().toLocaleTimeString(),
-      };
-
-      setCommittedTxnIds((prev) => new Map(prev).set(row.id, `pending-${row.id}`));
-      setEntryLog((prev) => [optimisticEntry, ...prev]);
-
+  const handleValidateReceipt = useCallback(
+    async (receiptNumber: string): Promise<string | null> => {
       try {
-        const result = await sellStock(input);
-
-        // Confirm: swap the pending marker for the server transaction id.
-        setCommittedTxnIds((prev) => {
-          const next = new Map(prev);
-          next.set(row.id, result.transaction_id);
-          return next;
-        });
-        toast('success', 'Recorded! Transaction saved.');
-
-        // Optimistically update qty in allProducts panel
-        setAllProducts((prev) =>
-          prev.map((p) =>
-            p.id === product.id
-              ? {
-                  ...p,
-                  detail: `Qty: ${Math.max(0, (product.stock_quantity ?? qty) - qty)}`,
-                }
-              : p,
-          ),
+        const transactions = await getLocalTransactions();
+        const key = receiptNumber.trim().toLowerCase();
+        const duplicate = transactions.find(
+          (tx) =>
+            tx.store_id === activeStoreId &&
+            tx.movement_type === 'SALE' &&
+            (tx.reference_number ?? '').trim().toLowerCase() === key,
         );
-      } catch (err) {
-        // Roll back the optimistic commit so the row can be retried.
-        setCommittedTxnIds((prev) => {
-          const next = new Map(prev);
-          next.delete(row.id);
-          return next;
-        });
-        setEntryLog((prev) => prev.filter((item) => item.id !== entryId));
-        setError(String(err instanceof Error ? err.message : err));
-        // Rethrow so LinearGridEntry rolls back its optimistic row commit.
-        throw err;
+        return duplicate
+          ? `Receipt No. "${receiptNumber.trim()}" already exists in this store.`
+          : null;
+      } catch {
+        // If local lookup is unavailable, let the authoritative write path run.
+        return null;
       }
     },
-    [
-      activeStoreId,
-      productMap,
-      nameToId,
-      sessionUserId,
-      sessionDeviceId,
-      setCommittedTxnIds,
-      toast,
-    ],
+    [activeStoreId],
   );
 
-  // ── Edit / Delete handlers (row-level) ───────────────────────────────────
-
-  const handleEditRow = useCallback(
-    async (rowId: string, newValues: Record<string, string | number>): Promise<void> => {
-      const transactionId = committedTxnIds.get(rowId);
-      if (!transactionId) {
-        setError('Transaction not found for this row');
-        return;
+  const handleSaveReceipt = useCallback(
+    async (payload: {
+      receiptNumber: string;
+      customerName: string | null;
+      items: SaleReceiptItem[];
+    }): Promise<{ ok: boolean; error?: string }> => {
+      const { receiptNumber, customerName, items } = payload;
+      if (!activeStoreId) {
+        return { ok: false, error: 'Please select a store from the header.' };
+      }
+      if (items.length === 0) {
+        return { ok: false, error: 'Add at least one item before saving the receipt.' };
       }
 
-      setError(null);
-      try {
-        const qty = Number(newValues.quantity ?? 1);
-        // Phase 3 (Task F): receipt number is compulsory for SALE edits too.
-        const referenceNumber = String(newValues.reference_number ?? '').trim();
-        if (!referenceNumber) {
-          setError('A receipt number is required for Sale / Issue transactions.');
-          return;
+      // Pre-flight the same strict-mode negative-stock rule sell_stock applies,
+      // aggregated per product, so one bad row cannot leave a half-saved receipt.
+      const totals = new Map<string, number>();
+      for (const item of items) {
+        totals.set(item.productId, (totals.get(item.productId) ?? 0) + item.quantity);
+      }
+      for (const [productId, quantity] of totals) {
+        try {
+          const balance = await getStockBalance(activeStoreId, productId);
+          if (quantity > balance.quantity) {
+            const name = items.find((i) => i.productId === productId)?.productName ?? productId;
+            return {
+              ok: false,
+              error: `Insufficient stock for ${name}. Available quantity: ${balance.quantity}. Cannot sell ${quantity} units.`,
+            };
+          }
+        } catch {
+          // Let sellStock be the authoritative check if the read fails.
         }
-        await updateTransaction({
-          transaction_id: transactionId,
-          quantity_delta: -qty, // SALE: negative delta
-          reference_number: referenceNumber,
-          reason_code: null,
-        });
-        toast('success', 'Recorded! Transaction saved.');
-      } catch (err) {
-        setError(String(err instanceof Error ? err.message : err));
-      }
-    },
-    [committedTxnIds, toast],
-  );
-
-  const handleDeleteRow = useCallback(
-    async (rowId: string): Promise<void> => {
-      const transactionId = committedTxnIds.get(rowId);
-      if (!transactionId) {
-        setError('Transaction not found for this row');
-        return;
       }
 
-      try {
-        await deleteTransaction(transactionId);
-        setEntryLog((prev) => prev.filter((item) => item.id !== rowId));
-        setCommittedTxnIds((prev) => {
-          const next = new Map(prev);
-          next.delete(rowId);
-          return next;
+      const timestamp = new Date().toLocaleTimeString();
+      const savedEntries: EntryLogItem[] = [];
+
+      for (const item of items) {
+        const input: CreateTransactionInput = {
+          store_id: activeStoreId,
+          product_id: item.productId,
+          movement_type: 'SALE',
+          quantity: item.quantity,
+          reference_number: receiptNumber,
+          customer_name: customerName ?? undefined,
+          user_id: sessionUserId,
+          device_id: sessionDeviceId,
+        };
+
+        try {
+          await sellStock(input);
+        } catch (err) {
+          return {
+            ok: false,
+            error: String(err instanceof Error ? err.message : err),
+          };
+        }
+
+        const product = productMap.get(item.productId);
+        savedEntries.push({
+          id: `${item.productId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          productName: item.productName,
+          sku: product?.sku ?? '',
+          quantity: item.quantity,
+          referenceNumber: receiptNumber,
+          customerName,
+          timestamp,
         });
-      } catch (err) {
-        setError(String(err instanceof Error ? err.message : err));
       }
+
+      // Refresh the panel's stock labels from the database after the receipt
+      // lands, so repeated products and multiple rows stay accurate.
+      void loadAllProducts();
+
+      if (savedEntries.length > 0) {
+        setEntryLog((prev) => [...savedEntries, ...prev]);
+      }
+      return { ok: true };
     },
-    [committedTxnIds],
+    [activeStoreId, productMap, sessionUserId, sessionDeviceId, loadAllProducts],
   );
 
   // ── Render ────────────────────────────────────────────────────────────────
 
   return (
-    <div className="sale-stock-view" data-testid="sale-stock-view">
+    <div
+      className="sale-stock-view"
+      data-testid="sale-stock-view"
+      style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 }}
+    >
       {/* Header */}
       <div className="view-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -465,19 +355,6 @@ export const SaleStockView: React.FC = () => {
           </div>
         </div>
       </div>
-
-      {/* Toasts */}
-
-      {error && (
-        <div
-          className="it-toast it-toast--error"
-          data-testid="sale-error-banner"
-          style={{ marginBottom: '16px' }}
-        >
-          <AlertCircle size={16} aria-hidden="true" />
-          <span>{error}</span>
-        </div>
-      )}
 
       {!activeStoreId ? (
         <div
@@ -496,23 +373,20 @@ export const SaleStockView: React.FC = () => {
         </div>
       ) : (
         <>
-          {/* ── Linear grid entry ──────────────────────────────────────── */}
-          <LinearGridEntry
-            fields={FIELDS}
-            onCommitRow={handleCommitRow}
-            onSearch={handleProductSearch}
-            onBarcodeScan={handleBarcodeScan}
-            searchResults={searchResults}
+          <SaleReceiptEntry
+            key={activeStoreId}
             allItems={allProducts}
-            initialRowCount={9}
-            dataTestid="sale-grid"
-            onEditRow={handleEditRow}
-            onDeleteRow={handleDeleteRow}
+            suggestions={searchResults}
+            searchQuery={searchQuery}
+            onSearchQueryChange={handleSearchQueryChange}
+            resolveProduct={resolveProduct}
+            validateReceipt={handleValidateReceipt}
+            onSave={handleSaveReceipt}
           />
 
           {/* ── Session entry log ──────────────────────────────────────── */}
           {entryLog.length > 0 && (
-            <div style={{ marginTop: '24px' }}>
+            <div style={{ marginTop: '16px', maxHeight: '30%', flexShrink: 0, overflowY: 'auto' }}>
               <h3
                 style={{
                   marginBottom: '12px',
@@ -538,7 +412,7 @@ export const SaleStockView: React.FC = () => {
                         borderBottom: '1px solid var(--it-border)',
                       }}
                     >
-                      {['Product', 'SKU', 'Qty', 'Receipt No.', 'Time'].map((h) => (
+                      {['Product', 'SKU', 'Qty', 'Receipt No.', 'Customer', 'Time'].map((h) => (
                         <th
                           key={h}
                           style={{
@@ -579,6 +453,7 @@ export const SaleStockView: React.FC = () => {
                           {item.quantity}
                         </td>
                         <td style={{ padding: '8px 12px' }}>{item.referenceNumber ?? '—'}</td>
+                        <td style={{ padding: '8px 12px' }}>{item.customerName ?? '—'}</td>
                         <td
                           style={{
                             padding: '8px 12px',
@@ -595,6 +470,8 @@ export const SaleStockView: React.FC = () => {
               </div>
             </div>
           )}
+
+          <SaleShortcutHints />
         </>
       )}
     </div>

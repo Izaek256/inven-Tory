@@ -40,6 +40,7 @@ class TransactionListItem(BaseModel):
     user_id: int
     device_id: str
     reference_number: str | None
+    customer_name: str | None = None
     reason_code: str | None
     sync_status: str
     server_accepted_at: datetime | None
@@ -152,6 +153,7 @@ async def list_transactions(
                 user_id=tx.user_id,
                 device_id=tx.device_id,
                 reference_number=tx.reference_number,
+                customer_name=tx.customer_name,
                 reason_code=tx.reason_code,
                 sync_status=tx.sync_status,
                 server_accepted_at=tx.server_accepted_at,

@@ -40,6 +40,7 @@ class InventoryTransaction(Base):
         String(36), ForeignKey("devices.id"), nullable=False, index=True
     )
     reference_number: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    customer_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     reason_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
     transfer_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("transfers.id"), nullable=True, index=True
