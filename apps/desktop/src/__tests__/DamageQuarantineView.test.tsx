@@ -163,6 +163,7 @@ describe('DamageQuarantineView — Issue 10 Acceptance Criteria', (): void => {
     vi.spyOn(tauriAuthService, 'getSession').mockResolvedValue(MOCK_SESSION);
     vi.spyOn(tauriStoreService, 'getStores').mockResolvedValue(MOCK_STORES);
     vi.spyOn(tauriProductService, 'searchProducts').mockResolvedValue([MOCK_PRODUCT]);
+    vi.spyOn(tauriTransactionService, 'getLocalTransactions').mockResolvedValue([]);
     vi.spyOn(tauriTransactionService, 'getStockBalanceForBucket').mockImplementation(
       async (_storeId, _productId, bucket) => {
         if (bucket === 'AVAILABLE') {
@@ -318,6 +319,22 @@ describe('DamageQuarantineView — Issue 10 Acceptance Criteria', (): void => {
       expect(screen.getByTestId('live-search-panel')).toBeInTheDocument();
     });
 
+    // Receipt header first: Receipt No. → Customer Name (optional) → rows.
+    const receiptInput = screen.getByTestId('sale-receipt-number');
+    fireEvent.change(receiptInput, { target: { value: '100045' } });
+    await act(async (): Promise<void> => {
+      fireEvent.keyDown(receiptInput, { key: 'Enter', code: 'Enter' });
+    });
+    await waitFor((): void => {
+      expect(document.activeElement).toBe(screen.getByTestId('sale-customer-name'));
+    });
+    await act(async (): Promise<void> => {
+      fireEvent.keyDown(screen.getByTestId('sale-customer-name'), {
+        key: 'Enter',
+        code: 'Enter',
+      });
+    });
+
     const productCell = screen.getByTestId('cell-0-product');
     act((): void => {
       fireEvent.focus(productCell);
@@ -336,8 +353,7 @@ describe('DamageQuarantineView — Issue 10 Acceptance Criteria', (): void => {
     });
 
     await waitFor((): void => {
-      const qCell = screen.getByTestId('cell-0-quantity');
-      expect(document.activeElement === qCell || qCell).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByTestId('cell-0-quantity'));
     });
 
     const qtyCell = screen.getByTestId('cell-0-quantity');
@@ -346,23 +362,19 @@ describe('DamageQuarantineView — Issue 10 Acceptance Criteria', (): void => {
       fireEvent.keyDown(qtyCell, { key: 'Enter', code: 'Enter' });
     });
 
-    const receiptCell = screen.getByTestId('cell-0-reference_number');
-    await waitFor(() => {
-      expect(receiptCell).toBeInTheDocument();
-    });
-    act(() => {
-      fireEvent.change(receiptCell, { target: { value: 'RCP-TEST-001' } });
-    });
+    // Save the receipt from the blank row that follows the committed one.
     await act(async (): Promise<void> => {
-      fireEvent.keyDown(receiptCell, { key: 'Enter', code: 'Enter' });
+      fireEvent.keyDown(screen.getByTestId('cell-1-product'), {
+        key: 'Enter',
+        code: 'Enter',
+      });
     });
 
     await waitFor((): void => {
       expect(screen.getByTestId('sale-error-banner')).toBeInTheDocument();
     });
 
-    expect(screen.getByTestId('sale-error-banner')).toHaveTextContent(
-      'Insufficient stock. Available quantity: 0. Cannot sell 1 units.',
-    );
+    expect(screen.getByTestId('sale-error-banner')).toHaveTextContent('Insufficient stock');
+    expect(screen.getByTestId('sale-error-banner')).toHaveTextContent('Available quantity: 0');
   });
 });

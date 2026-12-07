@@ -797,7 +797,11 @@ export function App(): React.ReactElement {
                   restoreProgress={restoreProgress}
                 />
               )}
-              <main className="app-content" id="main-content" tabIndex={-1}>
+              <main
+                className={`app-content${currentView === 'sale_stock' ? ' app-content--fill' : ''}`}
+                id="main-content"
+                tabIndex={-1}
+              >
                 {authState === 'expired_offline' && session && (
                   <OfflineAuthBanner
                     username={session.username}

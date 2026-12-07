@@ -105,16 +105,12 @@ describe('UI Lab — mock invoke layer', () => {
 });
 
 describe('UI Lab — gallery UI', () => {
-  it('shows the dev entry button while closed and opens the gallery', () => {
+  it('renders no floating entry button while closed and opens the gallery', () => {
     renderWithProviders(<UiLab />);
-    const entryButton = screen.getByTestId('lab-entry-button');
-    expect(entryButton).toBeInTheDocument();
-    expect(entryButton.style.left).toBe('50%');
-    expect(entryButton.style.top).toBe('50%');
-    expect(entryButton.style.transform).toBe('translate(-50%, -50%)');
+    expect(screen.queryByTestId('lab-entry-button')).not.toBeInTheDocument();
     expect(screen.queryByTestId('lab-overlay')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId('lab-entry-button'));
+    act(() => openUiLab());
     expect(screen.getByTestId('lab-overlay')).toBeInTheDocument();
     expect(screen.getByTestId('lab-search')).toBeInTheDocument();
     expect(screen.getByTestId('lab-card-login')).toBeInTheDocument();
