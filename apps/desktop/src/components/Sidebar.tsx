@@ -139,7 +139,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="rail-brand-text">
           <strong>inven-Tory</strong>
         </div>
-        <span className="rail-brand-version">v1.3.7</span>
+        <span className="rail-brand-version">v1.4.0</span>
       </div>
 
       <div className="nav-group">

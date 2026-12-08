@@ -4,6 +4,30 @@ All notable changes to invenTory are documented in this file. This project adher
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-12-08
+
+### Added — Recent Receipts Sidebar & Saved-Receipt Editing
+
+- **Recent receipts sidebar** on Sale / Issue Stock, toggled from the page header. It replaces the ALL PRODUCTS column while open and reads saved receipts directly from local SQLite: grouped by receipt number, newest first, with Today / Yesterday / date headers, search by receipt or customer, and load-more paging.
+- **Each entry** shows receipt number, customer (or “No name”), first-saved time, item count, total units, and an `edited` tag. The open state persists between sessions.
+- **Edit a saved receipt** by selecting it: the receipt number is read-only, the customer name stays editable, existing lines are loaded, and the cursor starts in a new blank row. Added rows get a `NEW` tag. Save only sends the differences through the existing Day Books commands (`sell_stock` / `update_transaction` / `delete_transaction`), then stamps `edited_at` and applies the customer name, so no second receipt is ever created and the original saved time is preserved.
+- **Duplicate receipt number** on a new receipt now offers “Open it to add entries”, which loads that receipt in edit mode.
+- Closing an edited receipt with unsaved changes asks for confirmation.
+
+### Added — Backup & Transfer, Restore from Local Backup
+
+- **Settings → Backup & transfer**: choose a destination folder with the native picker and run “Back up now”. The backup is a consistent SQLite snapshot created with `VACUUM INTO` (never a hand-copy of live files) inside a timestamped folder with `backup-manifest.json` (app and schema versions, store, timestamp, user count, record counts, last entry, SHA-256 checksum).
+- **Restore from local backup** in Genesis: pick a backup folder or `inventory.db` (sidecar `-wal` / `-shm` files are copied too). The source files are only read. The copy is integrity-checked, checksum-verified when a manifest exists, and schema-checked — older schemas are migrated, newer ones are refused with a clear message. Restore stages and verifies the copy, keeps the previous database as `.pre-restore`, then atomically swaps it in. Existing local data requires explicit confirmation.
+
+### Database
+
+- Local SQLite `0010_add_receipt_edited_at`: local-only `inventory_transactions.edited_at` (never synced) plus `ix_inv_tx_store_occurred` and `ix_inv_tx_store_ref_occurred` for the receipts listing. Existing databases get a guarded `ALTER TABLE`.
+
+### Tooling
+
+- Added `tauri-plugin-dialog` for the native folder/file pickers and `sha2` for backup checksums.
+- All workspace versions aligned at 1.4.0.
+
 ## [1.3.7] — 2026-12-07
 
 ### Added — Sale / Issue Receipt Entry
