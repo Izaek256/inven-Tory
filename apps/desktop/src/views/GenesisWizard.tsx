@@ -1,7 +1,24 @@
 import React, { useState } from 'react';
-import { Sparkles, AlertCircle, Check, Loader2, Database, RefreshCw } from 'lucide-react';
+import {
+  Sparkles,
+  AlertCircle,
+  Check,
+  Loader2,
+  Database,
+  RefreshCw,
+  HardDrive,
+  FolderOpen,
+  FileArchive,
+} from 'lucide-react';
 import { Button, TextInput, Card } from '@invenTory/ui';
 import type { GenesisState, RestorePreview, RestoreProgress } from '../hooks/useGenesisState';
+import {
+  inspectRestoreSource,
+  runLocalRestore,
+  pickBackupFolder,
+  pickRestoreFile,
+  type RestoreInspection,
+} from '../services/tauriDataService';
 
 export interface GenesisWizardProps {
   state: GenesisState;
@@ -58,7 +75,7 @@ export interface GenesisWizardProps {
     totalComplete: boolean;
   } | null;
   /** UI Lab preview only: open directly on this setup mode (defaults to 'selection'). */
-  initialMode?: 'selection' | 'fresh' | 'restore';
+  initialMode?: 'selection' | 'fresh' | 'restore' | 'local';
   /** UI Lab preview only: open directly at this step index (defaults to 0). */
   initialStep?: number;
 }
@@ -72,6 +89,12 @@ const FRESH_SETUP_STEPS = [
 const RESTORE_STEPS = [
   { id: 'connect', label: 'Connect' },
   { id: 'preview', label: 'Preview' },
+  { id: 'restore', label: 'Restore' },
+];
+
+const LOCAL_RESTORE_STEPS = [
+  { id: 'select', label: 'Select backup' },
+  { id: 'verify', label: 'Verify' },
   { id: 'restore', label: 'Restore' },
 ];
 
@@ -92,7 +115,7 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
   initialStep,
 }) => {
   void state;
-  const [setupMode, setSetupMode] = useState<'selection' | 'fresh' | 'restore'>(
+  const [setupMode, setSetupMode] = useState<'selection' | 'fresh' | 'restore' | 'local'>(
     initialMode ?? 'selection',
   );
   const [step, setStep] = useState(initialStep ?? 0);
@@ -125,6 +148,13 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
   } | null>(null);
   const restorePollRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
 
+  // Local-restore state (Feature 2B)
+  const [localInspection, setLocalInspection] = useState<RestoreInspection | null>(null);
+  const [localBusy, setLocalBusy] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [localStepLabel, setLocalStepLabel] = useState<string | null>(null);
+  const [localDone, setLocalDone] = useState(false);
+
   // Prefer the App.tsx-provided progress (from polling) over local state
   const effectiveRestoreProgress = restoreProgressProp ?? restoreProgress;
 
@@ -136,7 +166,13 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
   ];
 
   const currentSteps =
-    setupMode === 'fresh' ? FRESH_SETUP_STEPS : setupMode === 'restore' ? RESTORE_STEPS : [];
+    setupMode === 'fresh'
+      ? FRESH_SETUP_STEPS
+      : setupMode === 'restore'
+        ? RESTORE_STEPS
+        : setupMode === 'local'
+          ? LOCAL_RESTORE_STEPS
+          : [];
 
   const canProceed = (): boolean => {
     if (setupMode === 'selection') return true;
@@ -171,6 +207,12 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
         return false;
       }
       return true;
+    }
+
+    if (setupMode === 'local') {
+      if (step === 0) return !!localInspection;
+      if (step === 1) return !!localInspection;
+      return localDone;
     }
     return true;
   };
@@ -286,6 +328,71 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
     }
   };
 
+  const inspectLocalBackup = async (path: string): Promise<void> => {
+    setLocalBusy(true);
+    setLocalError(null);
+    setLocalInspection(null);
+    setLocalDone(false);
+    try {
+      const inspection = await inspectRestoreSource(path);
+      setLocalInspection(inspection);
+      setStep(1);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLocalBusy(false);
+    }
+  };
+
+  const handleChooseLocalFolder = async (): Promise<void> => {
+    const picked = await pickBackupFolder();
+    if (picked) await inspectLocalBackup(picked);
+  };
+
+  const handleChooseLocalFile = async (): Promise<void> => {
+    const picked = await pickRestoreFile();
+    if (picked) await inspectLocalBackup(picked);
+  };
+
+  const handleStartLocalRestore = async (): Promise<void> => {
+    if (!localInspection) return;
+    if (
+      localInspection.existing_has_data &&
+      !window.confirm(
+        'This device already has local data. Replace it with the backup? The old data is kept as a .pre-restore file.',
+      )
+    ) {
+      return;
+    }
+
+    setLocalBusy(true);
+    setLocalError(null);
+    setLocalStepLabel('Restoring…');
+
+    let unlisten: (() => void) | undefined;
+    try {
+      const { listen } = await import('@tauri-apps/api/event');
+      unlisten = await listen<{ message: string }>('restore-progress', (event) => {
+        setLocalStepLabel(event.payload.message);
+      });
+    } catch {
+      // Progress events are optional outside the desktop runtime.
+    }
+
+    try {
+      const result = await runLocalRestore(localInspection.staging_path, true);
+      setLocalDone(true);
+      setLocalStepLabel(null);
+      setStep(2);
+      void result;
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      unlisten?.();
+      setLocalBusy(false);
+    }
+  };
+
   const handleSubmit = async (): Promise<void> => {
     setSubmitError(null);
     if (!canProceed()) return;
@@ -304,6 +411,14 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
       if (step === 1) {
         // Restore step 1 - start restore
         await handleStartRestore();
+        return;
+      }
+      return;
+    }
+
+    if (setupMode === 'local') {
+      if (step === 1) {
+        await handleStartLocalRestore();
         return;
       }
       return;
@@ -379,7 +494,7 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
               padding: '2px 6px',
             }}
           >
-            v1.3.7
+            v1.4.0
           </span>
         </div>
         <div style={{ flex: 1 }} />
@@ -655,6 +770,34 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
                     </div>
                     <p style={{ margin: 0, fontSize: '12px', color: 'var(--it-text-secondary)' }}>
                       Reinstall and restore your existing data from the server
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    className="genesis-path"
+                    onClick={() => {
+                      setSetupMode('local');
+                      setLocalInspection(null);
+                      setLocalError(null);
+                      setLocalDone(false);
+                      setStep(0);
+                    }}
+                    disabled={running}
+                    data-testid="select-local-restore"
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '12px',
+                        marginBottom: '8px',
+                      }}
+                    >
+                      <HardDrive size={24} style={{ color: 'var(--amber)' }} />
+                      <span>Restore from local backup</span>
+                    </div>
+                    <p style={{ margin: 0, fontSize: '12px', color: 'var(--it-text-secondary)' }}>
+                      Use a backup folder or inventory.db file saved on this computer or a drive
                     </p>
                   </button>
                 </div>
@@ -1199,6 +1342,220 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
                 )}
               </div>
             )}
+
+            {setupMode === 'local' && step === 0 && (
+              <div data-testid="local-restore-select">
+                <h2
+                  style={{
+                    fontSize: '15px',
+                    fontWeight: 600,
+                    margin: '0 0 8px',
+                    color: 'var(--it-text-primary)',
+                  }}
+                >
+                  Choose a local backup
+                </h2>
+                <p
+                  style={{
+                    fontSize: '13px',
+                    color: 'var(--it-text-secondary)',
+                    margin: '0 0 20px',
+                  }}
+                >
+                  Select a backup folder, or the inventory.db file inside it. Raw .db files with
+                  matching -wal and -shm files are also accepted. Your original files are never
+                  changed.
+                </p>
+                {localError && (
+                  <div
+                    className="it-toast it-toast--error"
+                    style={{ marginBottom: '12px' }}
+                    data-testid="local-restore-error"
+                  >
+                    <AlertCircle size={16} aria-hidden="true" />
+                    <span>{localError}</span>
+                  </div>
+                )}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <button
+                    type="button"
+                    className="genesis-path"
+                    onClick={() => void handleChooseLocalFolder()}
+                    disabled={localBusy}
+                    data-testid="local-restore-choose-folder"
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                      <FolderOpen size={20} style={{ color: 'var(--amber)' }} />
+                      <span>{localBusy ? 'Checking…' : 'Choose backup folder…'}</span>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    className="genesis-path"
+                    onClick={() => void handleChooseLocalFile()}
+                    disabled={localBusy}
+                    data-testid="local-restore-choose-file"
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                      <FileArchive size={20} style={{ color: 'var(--amber)' }} />
+                      <span>{localBusy ? 'Checking…' : 'Choose inventory.db file…'}</span>
+                    </div>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {setupMode === 'local' && step === 1 && localInspection && (
+              <div data-testid="local-restore-verify">
+                <h2
+                  style={{
+                    fontSize: '15px',
+                    fontWeight: 600,
+                    margin: '0 0 8px',
+                    color: 'var(--it-text-primary)',
+                  }}
+                >
+                  Backup verified
+                </h2>
+                <p
+                  style={{
+                    fontSize: '13px',
+                    color: 'var(--it-text-secondary)',
+                    margin: '0 0 16px',
+                  }}
+                >
+                  This backup is readable and compatible with this version of invenTory.
+                </p>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(2, 1fr)',
+                    gap: '10px',
+                    marginBottom: '16px',
+                  }}
+                >
+                  {[
+                    ['Store', localInspection.store_name || '—'],
+                    ['Backup time', localInspection.backup_timestamp || 'Not recorded'],
+                    ['Users', String(localInspection.user_count)],
+                    ['Transactions', String(localInspection.transaction_count)],
+                    ['Last entry', localInspection.last_entry_at || '—'],
+                    [
+                      'Checksum',
+                      localInspection.manifest_checksum_ok === null
+                        ? 'No manifest'
+                        : localInspection.manifest_checksum_ok
+                          ? 'Verified'
+                          : 'Mismatch',
+                    ],
+                  ].map(([label, value]) => (
+                    <div
+                      key={label}
+                      style={{
+                        padding: '10px 12px',
+                        border: '1px solid var(--it-border)',
+                        background: 'var(--it-card)',
+                      }}
+                    >
+                      <div style={{ fontSize: '11px', color: 'var(--it-text-secondary)' }}>
+                        {label}
+                      </div>
+                      <div style={{ fontSize: '13px', fontWeight: 600 }}>{value}</div>
+                    </div>
+                  ))}
+                </div>
+                <p
+                  style={{
+                    fontSize: '11px',
+                    fontFamily: 'var(--it-font-mono)',
+                    color: 'var(--it-text-secondary)',
+                    wordBreak: 'break-all',
+                    margin: '0 0 12px',
+                  }}
+                >
+                  {localInspection.source_path}
+                </p>
+                {localInspection.existing_has_data && (
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      border: '1px solid var(--amber)',
+                      background: 'var(--amber-tint)',
+                      color: 'var(--amber-ink)',
+                      fontSize: '12px',
+                    }}
+                  >
+                    This device already has local data. Restoring replaces it; the current data is
+                    kept as a .pre-restore file.
+                  </div>
+                )}
+                {localError && (
+                  <div
+                    className="it-toast it-toast--error"
+                    style={{ marginTop: '12px' }}
+                    data-testid="local-restore-error"
+                  >
+                    <AlertCircle size={16} aria-hidden="true" />
+                    <span>{localError}</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {setupMode === 'local' && step === 2 && (
+              <div data-testid="local-restore-progress">
+                <h2
+                  style={{
+                    fontSize: '15px',
+                    fontWeight: 600,
+                    margin: '0 0 16px',
+                    color: 'var(--it-text-primary)',
+                  }}
+                >
+                  {localDone ? 'Restore complete' : 'Restoring your data'}
+                </h2>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    fontSize: '13px',
+                    color: 'var(--it-text-secondary)',
+                  }}
+                >
+                  {localDone ? (
+                    <Check size={18} style={{ color: 'var(--green)' }} />
+                  ) : (
+                    <Loader2 size={18} className="spin" style={{ color: 'var(--amber)' }} />
+                  )}
+                  <span>
+                    {localDone
+                      ? 'Your data is ready. You can sign in now.'
+                      : localStepLabel || 'Restoring…'}
+                  </span>
+                </div>
+                {localError && (
+                  <div
+                    className="it-toast it-toast--error"
+                    style={{ marginTop: '16px' }}
+                    data-testid="local-restore-error"
+                  >
+                    <AlertCircle size={16} aria-hidden="true" />
+                    <span>{localError}</span>
+                  </div>
+                )}
+                {localDone && (
+                  <Button
+                    variant="primary"
+                    style={{ marginTop: '20px' }}
+                    onClick={() => onComplete('', 'RESTORED')}
+                    data-testid="local-restore-open"
+                  >
+                    Open invenTory
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Footer */}
@@ -1224,6 +1581,7 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
                 disabled={
                   running ||
                   restoreValidating ||
+                  localBusy ||
                   (setupMode === 'restore' &&
                     step === 2 &&
                     !restoreError &&
@@ -1247,6 +1605,7 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
               loading={
                 running ||
                 restoreValidating ||
+                localBusy ||
                 (setupMode === 'restore' &&
                   step === 2 &&
                   !restoreError &&
@@ -1256,7 +1615,9 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
                 !canProceed() ||
                 running ||
                 restoreValidating ||
-                (setupMode === 'restore' && step === 2)
+                localBusy ||
+                (setupMode === 'restore' && step === 2) ||
+                (setupMode === 'local' && step === 2)
               }
               data-testid="genesis-next-btn"
             >
@@ -1270,9 +1631,13 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
                       ? effectiveRestoreProgress?.totalComplete
                         ? 'Completed'
                         : 'Restoring...'
-                      : setupMode === 'fresh' && step === 2
-                        ? 'Create Account & Store'
-                        : 'Next'}
+                      : setupMode === 'local' && step === 1
+                        ? 'Restore backup'
+                        : setupMode === 'local' && step === 2
+                          ? 'Restore complete'
+                          : setupMode === 'fresh' && step === 2
+                            ? 'Create Account & Store'
+                            : 'Next'}
             </Button>
           </div>
         </Card>

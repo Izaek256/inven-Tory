@@ -18,26 +18,53 @@ use chrono::{DateTime, Utc};
 /// paths (`apply_sync_pull`, `apply_restore_*`) and backup/restore still open
 /// their own connections on purpose, so a long write never holds the shared
 /// lock while the UI is running searches (WAL lets those writers coexist).
-static DB_CONN: OnceLock<Result<Mutex<Connection>, String>> = OnceLock::new();
+static DB_CONN: OnceLock<Mutex<Option<Connection>>> = OnceLock::new();
 
-fn get_conn() -> Result<MutexGuard<'static, Connection>, String> {
-    let init = DB_CONN.get_or_init(|| {
+fn conn_slot() -> &'static Mutex<Option<Connection>> {
+    DB_CONN.get_or_init(|| Mutex::new(None))
+}
+
+/// Guard over the shared connection. Derefs to `Connection`, so the existing
+/// read commands keep using it exactly like the old `MutexGuard<Connection>`.
+pub(crate) struct SharedConnection {
+    guard: MutexGuard<'static, Option<Connection>>,
+}
+
+impl std::ops::Deref for SharedConnection {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.guard
+            .as_ref()
+            .expect("shared connection closed while in use")
+    }
+}
+
+fn get_conn() -> Result<SharedConnection, String> {
+    let mut guard = conn_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.is_none() {
         let db_path = get_db_path();
-        Connection::open(&db_path)
-            .map(|conn| {
-                let _ = conn.pragma_update(None, "journal_mode", "WAL");
-                let _ = conn.pragma_update(None, "synchronous", "NORMAL");
-                let _ = conn.pragma_update(None, "busy_timeout", 5000);
-                let _ = conn.pragma_update(None, "foreign_keys", true);
-                // Negative cache_size is KiB; -32768 => 32 MiB shared page cache.
-                let _ = conn.pragma_update(None, "cache_size", -32768);
-                Mutex::new(conn)
-            })
-            .map_err(|e| format!("Failed to open local database at {:?}: {}", db_path, e))
-    });
-    match init {
-        Ok(conn) => Ok(conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner())),
-        Err(e) => Err(e.clone()),
+        let conn = Connection::open(&db_path)
+            .map_err(|e| format!("Failed to open local database at {:?}: {}", db_path, e))?;
+        let _ = conn.pragma_update(None, "journal_mode", "WAL");
+        let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+        let _ = conn.pragma_update(None, "busy_timeout", 5000);
+        let _ = conn.pragma_update(None, "foreign_keys", true);
+        // Negative cache_size is KiB; -32768 => 32 MiB shared page cache.
+        let _ = conn.pragma_update(None, "cache_size", -32768);
+        *guard = Some(conn);
+    }
+    Ok(SharedConnection { guard })
+}
+
+/// Drop the shared connection so the database file can be replaced.
+///
+/// SQLite keeps the file open for the life of a connection, which blocks an
+/// atomic rename-over on Windows. Local restore calls this before swapping.
+fn close_shared_conn() {
+    if let Ok(mut guard) = conn_slot().lock() {
+        *guard = None;
     }
 }
 
@@ -667,7 +694,7 @@ pub mod commands {
 /// with the revisions named in CANONICAL_SCHEMA_REVISION; the tests at the
 /// bottom of this file and `packages/storage/tests/test_migrations.py` enforce
 /// it from both sides.
-pub(crate) const CANONICAL_SCHEMA_REVISION: &str = "0009_add_customer_name";
+pub(crate) const CANONICAL_SCHEMA_REVISION: &str = "0010_add_receipt_edited_at";
 
 // Genesis: ensure core schema tables exist (mirrors alembic 0001 + 0007 + 0008)
 pub(crate) fn ensure_schema_tables(conn: &rusqlite::Connection) -> Result<(), String> {
@@ -765,11 +792,14 @@ pub(crate) fn ensure_schema_tables(conn: &rusqlite::Connection) -> Result<(), St
             client_sequence INTEGER,
             sync_status VARCHAR(50) NOT NULL DEFAULT 'PENDING',
             server_accepted_at DATETIME,
-            original_transaction_id VARCHAR(36)
+            original_transaction_id VARCHAR(36),
+            edited_at DATETIME
         );
         CREATE INDEX IF NOT EXISTS idx_inventory_tx_movement_date ON inventory_transactions(movement_type, occurred_at);
         CREATE INDEX IF NOT EXISTS ix_inv_tx_prod_store_date ON inventory_transactions(product_id, store_id, occurred_at);
         CREATE INDEX IF NOT EXISTS ix_inv_tx_store_prod_date ON inventory_transactions(store_id, product_id, occurred_at);
+        CREATE INDEX IF NOT EXISTS ix_inv_tx_store_occurred ON inventory_transactions(store_id, occurred_at);
+        CREATE INDEX IF NOT EXISTS ix_inv_tx_store_ref_occurred ON inventory_transactions(store_id, reference_number, occurred_at);
 
         CREATE TABLE IF NOT EXISTS transfers (
             id VARCHAR(36) PRIMARY KEY,
@@ -864,6 +894,25 @@ pub(crate) fn ensure_schema_tables(conn: &rusqlite::Connection) -> Result<(), St
         .map_err(|e| format!("Failed to add inventory_transactions.customer_name: {}", e))?;
     }
 
+    // 0010: local-only "edited at" marker for saved sale receipts. Idempotent
+    // guarded ALTER because CREATE TABLE IF NOT EXISTS does not add columns to
+    // databases bootstrapped before this revision.
+    let has_edited_at: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('inventory_transactions') WHERE name = 'edited_at')",
+            [],
+            |row| row.get::<_, i32>(0),
+        )
+        .map(|c| c > 0)
+        .unwrap_or(false);
+    if !has_edited_at {
+        conn.execute(
+            "ALTER TABLE inventory_transactions ADD COLUMN edited_at DATETIME",
+            [],
+        )
+        .map_err(|e| format!("Failed to add inventory_transactions.edited_at: {}", e))?;
+    }
+
     Ok(())
 }
 
@@ -891,23 +940,31 @@ pub(crate) fn stamp_canonical_revision(conn: &rusqlite::Connection) -> Result<()
     )
     .map_err(|e| format!("Failed to create alembic_version: {}", e))?;
 
-    let already_stamped: bool = conn
-        .query_row("SELECT EXISTS(SELECT 1 FROM alembic_version)", [], |row| {
-            row.get::<_, i32>(0)
+    let current: Option<String> = conn
+        .query_row("SELECT version_num FROM alembic_version LIMIT 1", [], |row| {
+            row.get(0)
         })
-        .map(|c| c > 0)
-        .unwrap_or(false);
+        .ok();
 
-    if !already_stamped {
-        conn.execute(
-            "INSERT INTO alembic_version (version_num) VALUES (?1)",
-            [CANONICAL_SCHEMA_REVISION],
-        )
-        .map_err(|e| format!("Failed to stamp canonical revision: {}", e))?;
-        eprintln!(
-            "[DB] Stamped local schema at canonical revision {}",
-            CANONICAL_SCHEMA_REVISION
-        );
+    match current {
+        // A database stamped at this revision or newer is left alone.
+        Some(v) if v.as_str() >= CANONICAL_SCHEMA_REVISION => {}
+        // Older desktop databases (e.g. 0009) are upgraded by the guarded
+        // ALTERs above; record the new head so Alembic does not replay it.
+        Some(_) => {
+            conn.execute(
+                "UPDATE alembic_version SET version_num = ?1",
+                [CANONICAL_SCHEMA_REVISION],
+            )
+            .map_err(|e| format!("Failed to update canonical revision: {}", e))?;
+        }
+        None => {
+            conn.execute(
+                "INSERT INTO alembic_version (version_num) VALUES (?1)",
+                [CANONICAL_SCHEMA_REVISION],
+            )
+            .map_err(|e| format!("Failed to stamp canonical revision: {}", e))?;
+        }
     }
 
     Ok(())
@@ -3590,6 +3647,205 @@ pub fn apply_restore_background(
         }
 
         Ok(transfers)
+    }
+
+    /// A saved sale receipt grouped from its SALE rows (one receipt per
+    /// reference_number per store). `edited` is MAX(edited_at) IS NOT NULL.
+    #[derive(Debug, Serialize)]
+    pub struct RecentReceipt {
+        pub reference_number: String,
+        pub customer_name: Option<String>,
+        pub first_saved_at: String,
+        pub last_saved_at: String,
+        pub item_count: i64,
+        pub total_units: i64,
+        pub edited: bool,
+    }
+
+    #[derive(Debug, Serialize)]
+    pub struct RecentReceiptsPage {
+        pub items: Vec<RecentReceipt>,
+        pub total: i64,
+    }
+
+    #[derive(Debug, Serialize)]
+    pub struct ReceiptLine {
+        pub transaction_id: String,
+        pub product_id: String,
+        pub product_name: String,
+        pub quantity: i64,
+        pub occurred_at: String,
+    }
+
+    #[derive(Debug, Serialize)]
+    pub struct ReceiptForEdit {
+        pub reference_number: String,
+        pub customer_name: Option<String>,
+        pub first_saved_at: String,
+        pub lines: Vec<ReceiptLine>,
+    }
+
+    /// Read-only listing for the Recent receipts sidebar. Grouped and ordered
+    /// in SQLite so the list stays fast on large ledgers; `search` matches the
+    /// receipt number or customer name.
+    #[tauri::command(async)]
+    pub fn get_recent_receipts(
+        store_id: String,
+        search: Option<String>,
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> Result<RecentReceiptsPage, String> {
+        let conn = get_conn()?;
+        let like = format!(
+            "%{}%",
+            search.unwrap_or_default().trim().replace('%', "\\%").replace('_', "\\_")
+        );
+        let limit = limit.unwrap_or(200).clamp(1, 1000);
+        let offset = offset.unwrap_or(0).max(0);
+
+        let total: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM (
+                    SELECT reference_number FROM inventory_transactions
+                    WHERE store_id = ?1 AND movement_type = 'SALE'
+                      AND reference_number IS NOT NULL AND TRIM(reference_number) <> ''
+                      AND (reference_number LIKE ?2 ESCAPE '\\'
+                           OR COALESCE(customer_name, '') LIKE ?2 ESCAPE '\\')
+                    GROUP BY reference_number
+                 )",
+                params![store_id, like],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT reference_number,
+                        MAX(customer_name) AS customer_name,
+                        MIN(occurred_at) AS first_saved_at,
+                        MAX(occurred_at) AS last_saved_at,
+                        COUNT(*) AS item_count,
+                        SUM(-quantity_delta) AS total_units,
+                        MAX(edited_at) AS edited_at
+                 FROM inventory_transactions
+                 WHERE store_id = ?1 AND movement_type = 'SALE'
+                   AND reference_number IS NOT NULL AND TRIM(reference_number) <> ''
+                   AND (reference_number LIKE ?2 ESCAPE '\\'
+                        OR COALESCE(customer_name, '') LIKE ?2 ESCAPE '\\')
+                 GROUP BY reference_number
+                 ORDER BY MAX(occurred_at) DESC, reference_number DESC
+                 LIMIT ?3 OFFSET ?4",
+            )
+            .map_err(|e| format!("Failed to prepare recent receipts query: {}", e))?;
+
+        let rows = stmt
+            .query_map(params![store_id, like, limit, offset], |row| {
+                Ok(RecentReceipt {
+                    reference_number: row.get(0)?,
+                    customer_name: row.get(1)?,
+                    first_saved_at: row.get(2)?,
+                    last_saved_at: row.get(3)?,
+                    item_count: row.get(4)?,
+                    total_units: row.get(5)?,
+                    edited: row.get::<_, Option<String>>(6)?.is_some(),
+                })
+            })
+            .map_err(|e| format!("Failed to query recent receipts: {}", e))?;
+
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row.map_err(|e| format!("Failed to read recent receipt: {}", e))?);
+        }
+
+        Ok(RecentReceiptsPage { items, total })
+    }
+
+    /// Load every saved line of one receipt for edit mode.
+    #[tauri::command(async)]
+    pub fn get_receipt_for_edit(
+        store_id: String,
+        reference_number: String,
+    ) -> Result<ReceiptForEdit, String> {
+        let conn = get_conn()?;
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT t.transaction_id, t.product_id,
+                        COALESCE(p.name, t.product_id) AS product_name,
+                        -t.quantity_delta AS quantity,
+                        t.occurred_at, t.customer_name
+                 FROM inventory_transactions t
+                 LEFT JOIN products p ON p.id = t.product_id
+                 WHERE t.store_id = ?1 AND t.reference_number = ?2
+                   AND t.movement_type = 'SALE'
+                 ORDER BY t.occurred_at ASC, t.transaction_id ASC",
+            )
+            .map_err(|e| format!("Failed to prepare receipt query: {}", e))?;
+
+        let mut lines = Vec::new();
+        let mut customer_name: Option<String> = None;
+        let mut first_saved_at = String::new();
+        let rows = stmt
+            .query_map(params![store_id, reference_number], |row| {
+                Ok((
+                    ReceiptLine {
+                        transaction_id: row.get(0)?,
+                        product_id: row.get(1)?,
+                        product_name: row.get(2)?,
+                        quantity: row.get(3)?,
+                        occurred_at: row.get(4)?,
+                    },
+                    row.get::<_, Option<String>>(5)?,
+                ))
+            })
+            .map_err(|e| format!("Failed to query receipt: {}", e))?;
+
+        for row in rows {
+            let (line, customer) = row.map_err(|e| format!("Failed to read receipt line: {}", e))?;
+            if first_saved_at.is_empty() {
+                first_saved_at = line.occurred_at.clone();
+            }
+            if customer_name.is_none() && customer.is_some() {
+                customer_name = customer;
+            }
+            lines.push(line);
+        }
+
+        Ok(ReceiptForEdit {
+            reference_number,
+            customer_name,
+            first_saved_at,
+            lines,
+        })
+    }
+
+    /// Finish a receipt edit after the per-row inserts/updates/deletes have run
+    /// through the same commands Day Books uses: stamp `edited_at` on every
+    /// remaining row and apply the edited customer name. `edited_at` is
+    /// intentionally local-only and never enters the sync payload.
+    #[tauri::command]
+    pub fn finalize_receipt_edit(
+        store_id: String,
+        reference_number: String,
+        customer_name: Option<String>,
+    ) -> Result<(), String> {
+        let conn = get_conn()?;
+        let now = now_iso();
+        let customer_name = customer_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        conn.execute(
+            "UPDATE inventory_transactions
+             SET customer_name = ?1, edited_at = ?2
+             WHERE store_id = ?3 AND reference_number = ?4 AND movement_type = 'SALE'",
+            params![customer_name, now, store_id, reference_number],
+        )
+        .map_err(|e| format!("Failed to finalize receipt edit: {}", e))?;
+
+        Ok(())
     }
 
     #[tauri::command(async)]
@@ -6512,6 +6768,565 @@ pub fn apply_restore_background(
         Ok(format!("Database restored from '{}'. Please restart the application.", filename))
     }
 
+    // ------------------------------------------------------------------
+    // Backup & transfer (Feature 2A) and local restore (Feature 2B)
+    // ------------------------------------------------------------------
+
+    fn sha256_file(path: &Path) -> Result<String, String> {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+
+        let mut file = std::fs::File::open(path)
+            .map_err(|e| format!("Failed to open '{}' for checksum: {}", path.display(), e))?;
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let read = file
+                .read(&mut buf)
+                .map_err(|e| format!("Failed to read '{}' for checksum: {}", path.display(), e))?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buf[..read]);
+        }
+        Ok(format!("{:x}", hasher.finalize()))
+    }
+
+    fn count_rows(conn: &Connection, sql: &str) -> i64 {
+        conn.query_row(sql, [], |row| row.get(0)).unwrap_or(0)
+    }
+
+    fn emit_job(app: &tauri::AppHandle, event: &str, stage: &str, message: &str, percent: i32) {
+        use tauri::Emitter;
+        let _ = app.emit(
+            event,
+            serde_json::json!({
+                "stage": stage,
+                "message": message,
+                "percent": percent,
+            }),
+        );
+    }
+
+    /// Native folder picker for the backup destination.
+    #[tauri::command]
+    pub async fn pick_backup_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+        use tauri_plugin_dialog::DialogExt;
+        let picked = app.dialog().file().blocking_pick_folder();
+        Ok(picked.and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().to_string()))
+    }
+
+    /// Native file picker for a local restore source (`inventory.db`).
+    #[tauri::command]
+    pub async fn pick_restore_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+        use tauri_plugin_dialog::DialogExt;
+        let picked = app
+            .dialog()
+            .file()
+            .add_filter("invenTory database", &["db"])
+            .blocking_pick_file();
+        Ok(picked.and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().to_string()))
+    }
+
+    /// Create a timestamped backup folder containing a consistent database
+    /// snapshot plus `backup-manifest.json` (version, schema, store, counts,
+    /// last entry, SHA-256).  Uses SQLite's own `VACUUM INTO` so the WAL is
+    /// folded in; never hand-copies live database files.
+    #[tauri::command]
+    pub async fn create_backup(
+        app: tauri::AppHandle,
+        destination: Option<String>,
+    ) -> Result<serde_json::Value, String> {
+        let started = Instant::now();
+        tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
+            use std::fs;
+
+            let db_path = get_db_path();
+            let db_dir = db_path
+                .parent()
+                .ok_or("Failed to get database directory")?
+                .to_path_buf();
+            let dest = destination
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| db_dir.join("backups"));
+
+            emit_job(&app, "backup-progress", "flush", "Flushing pending writes…", 10);
+            fs::create_dir_all(&dest)
+                .map_err(|e| format!("Failed to create backup destination: {}", e))?;
+
+            let timestamp = Utc::now().format("%Y-%m-%d_%H-%M-%S").to_string();
+            let folder = dest.join(format!("inven-tory-backup-{}", timestamp));
+            fs::create_dir_all(&folder)
+                .map_err(|e| format!("Failed to create backup folder: {}", e))?;
+            let target_db = folder.join("inventory.db");
+            let escaped = target_db.to_string_lossy().replace('\'', "''");
+
+            let source = Connection::open(&db_path)
+                .map_err(|e| format!("Failed to open database for backup: {}", e))?;
+            let _ = source.pragma_update(None, "busy_timeout", 5000);
+            source
+                .execute_batch("PRAGMA wal_checkpoint(FULL);")
+                .map_err(|e| format!("Failed to checkpoint write-ahead log: {}", e))?;
+
+            emit_job(&app, "backup-progress", "copy", "Copying a consistent snapshot…", 35);
+            source
+                .execute_batch(&format!("VACUUM INTO '{}';", escaped))
+                .map_err(|e| format!("VACUUM INTO failed: {}", e))?;
+            drop(source);
+
+            emit_job(&app, "backup-progress", "verify", "Verifying the backup…", 65);
+            let backup_conn = Connection::open(&target_db)
+                .map_err(|e| format!("Failed to open backup for verification: {}", e))?;
+            let integrity: String = backup_conn
+                .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+                .unwrap_or_else(|_| "unknown".to_string());
+            if integrity != "ok" {
+                return Err(format!("Backup integrity check failed: {}", integrity));
+            }
+
+            let db_schema_version: String = backup_conn
+                .query_row("SELECT version_num FROM alembic_version LIMIT 1", [], |row| row.get(0))
+                .unwrap_or_default();
+            let (store_id, store_name): (Option<String>, Option<String>) = backup_conn
+                .query_row(
+                    "SELECT id, name FROM stores WHERE is_active = 1 ORDER BY created_at LIMIT 1",
+                    [],
+                    |row| Ok((Some(row.get(0)?), Some(row.get(1)?))),
+                )
+                .unwrap_or((None, None));
+            let user_count = count_rows(&backup_conn, "SELECT COUNT(*) FROM users");
+            let product_count = count_rows(&backup_conn, "SELECT COUNT(*) FROM products");
+            let transaction_count =
+                count_rows(&backup_conn, "SELECT COUNT(*) FROM inventory_transactions");
+            let pending_sync = count_rows(
+                &backup_conn,
+                "SELECT COUNT(*) FROM outbox_events WHERE status IN ('PENDING','SENDING','RETRYABLE_ERROR')",
+            );
+            let last_entry_at: Option<String> = backup_conn
+                .query_row(
+                    "SELECT MAX(occurred_at) FROM inventory_transactions",
+                    [],
+                    |row| row.get(0),
+                )
+                .ok()
+                .flatten();
+            drop(backup_conn);
+
+            let db_sha256 = sha256_file(&target_db)?;
+            let size = fs::metadata(&target_db)
+                .map_err(|e| format!("Failed to read backup size: {}", e))?
+                .len();
+            let created_at = Utc::now().to_rfc3339();
+
+            emit_job(&app, "backup-progress", "manifest", "Writing the manifest…", 90);
+            let manifest = serde_json::json!({
+                "app_version": env!("CARGO_PKG_VERSION"),
+                "db_schema_version": db_schema_version,
+                "store_id": store_id,
+                "store_name": store_name,
+                "backup_timestamp": created_at,
+                "user_count": user_count,
+                "record_counts": {
+                    "products": product_count,
+                    "transactions": transaction_count,
+                    "pending_sync": pending_sync,
+                },
+                "last_entry_at": last_entry_at,
+                "db_file": "inventory.db",
+                "db_size": size,
+                "db_sha256": db_sha256,
+            });
+            fs::write(
+                folder.join("backup-manifest.json"),
+                serde_json::to_vec_pretty(&manifest)
+                    .map_err(|e| format!("Failed to serialize manifest: {}", e))?,
+            )
+            .map_err(|e| format!("Failed to write manifest: {}", e))?;
+
+            // Remember the destination and the last successful backup.
+            let live = Connection::open(&db_path).ok();
+            if let Some(conn) = live.as_ref() {
+                let now = now_iso();
+                for (key, value) in [
+                    ("backup_destination", dest.to_string_lossy().to_string()),
+                    ("last_backup_folder", folder.to_string_lossy().to_string()),
+                    ("last_backup_at", created_at.clone()),
+                    ("last_backup_size", size.to_string()),
+                ] {
+                    let _ = conn.execute(
+                        "INSERT INTO kv_store (key, value, updated_at) VALUES (?1, ?2, ?3) \
+                         ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = ?3",
+                        params![key, value, now],
+                    );
+                }
+            }
+
+            emit_job(&app, "backup-progress", "done", "Backup complete.", 100);
+            Ok(serde_json::json!({
+                "folder": folder.to_string_lossy().to_string(),
+                "path": target_db.to_string_lossy().to_string(),
+                "size": size,
+                "created_at": created_at,
+                "duration_ms": started.elapsed().as_millis() as u64,
+                "manifest": manifest,
+            }))
+        })
+        .await
+        .map_err(|e| format!("Backup task failed: {}", e))?
+    }
+
+    /// Destination + last successful backup, for the Settings section.
+    #[tauri::command(async)]
+    pub fn get_backup_status() -> Result<serde_json::Value, String> {
+        let conn = get_conn()?;
+        let read = |key: &str| -> Option<String> {
+            conn.query_row(
+                "SELECT value FROM kv_store WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .ok()
+        };
+        Ok(serde_json::json!({
+            "destination": read("backup_destination"),
+            "last_backup": read("last_backup_folder").map(|folder| serde_json::json!({
+                "folder": folder,
+                "created_at": read("last_backup_at"),
+                "size": read("last_backup_size").and_then(|s| s.parse::<u64>().ok()),
+            })),
+        }))
+    }
+
+    #[tauri::command]
+    pub fn set_backup_destination(destination: String) -> Result<(), String> {
+        let conn = get_conn()?;
+        conn.execute(
+            "INSERT INTO kv_store (key, value, updated_at) VALUES ('backup_destination', ?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = ?1, updated_at = ?2",
+            params![destination, now_iso()],
+        )
+        .map_err(|e| format!("Failed to save backup destination: {}", e))?;
+        Ok(())
+    }
+
+    /// Resolve the database file inside a chosen folder or the chosen file.
+    fn resolve_restore_db(path: &Path) -> Result<(PathBuf, PathBuf), String> {
+        let (db_path, dir) = if path.is_dir() {
+            let dir = path.to_path_buf();
+            let preferred = ["inventory.db", "inven_tory_local.db"];
+            let mut found: Option<PathBuf> = None;
+            for name in preferred {
+                let candidate = dir.join(name);
+                if candidate.exists() {
+                    found = Some(candidate);
+                    break;
+                }
+            }
+            if found.is_none() {
+                found = std::fs::read_dir(&dir)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path())
+                    .find(|p| p.extension().and_then(|s| s.to_str()) == Some("db"));
+            }
+            (found.ok_or("No .db file found in the selected folder.")?, dir)
+        } else {
+            if path.extension().and_then(|s| s.to_str()) != Some("db") {
+                return Err("Select a folder or a .db backup file.".to_string());
+            }
+            (
+                path.to_path_buf(),
+                path.parent().unwrap_or(Path::new(".")).to_path_buf(),
+            )
+        };
+        Ok((db_path, dir))
+    }
+
+    fn read_manifest(dir: &Path) -> Option<serde_json::Value> {
+        let manifest_path = dir.join("backup-manifest.json");
+        let bytes = std::fs::read(manifest_path).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    /// Verify a chosen local backup and stage a copy next to the live database.
+    ///
+    /// The user's original files are only ever read. The staged copy is opened
+    /// read-write once so its WAL is checkpointed, then checked with
+    /// `PRAGMA integrity_check`, the optional manifest checksum, and schema
+    /// compatibility (older schemas are upgraded, newer are refused).
+    #[tauri::command(async)]
+    pub fn inspect_restore_source(path: String) -> Result<serde_json::Value, String> {
+        use std::fs;
+
+        let chosen = PathBuf::from(&path);
+        if !chosen.exists() {
+            return Err(format!("Backup path '{}' does not exist.", path));
+        }
+        let (source_db, source_dir) = resolve_restore_db(&chosen)?;
+        let manifest = read_manifest(&source_dir);
+
+        let live_db = get_db_path();
+        let live_dir = live_db
+            .parent()
+            .ok_or("Failed to get database directory")?
+            .to_path_buf();
+        let ts = Utc::now().format("%Y%m%d%H%M%S%3f").to_string();
+        let staging = live_dir.join(format!("inven_tory_local.db.restore_{}", ts));
+
+        // Never touch the originals: copy the database and any sidecars.
+        fs::copy(&source_db, &staging)
+            .map_err(|e| format!("Failed to stage backup copy: {}", e))?;
+        for suffix in ["-wal", "-shm"] {
+            let from = PathBuf::from(format!("{}{}", source_db.display(), suffix));
+            if from.exists() {
+                let to = PathBuf::from(format!("{}{}", staging.display(), suffix));
+                fs::copy(&from, &to)
+                    .map_err(|e| format!("Failed to stage backup sidecar: {}", e))?;
+            }
+        }
+
+        let cleanup_staging = |staging: &Path| {
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = fs::remove_file(format!("{}{}", staging.display(), suffix));
+            }
+        };
+
+        let result = (|| -> Result<serde_json::Value, String> {
+            // Reading the staged copy read-write lets SQLite fold its WAL in.
+            let conn = Connection::open(&staging)
+                .map_err(|e| format!("Failed to open staged backup: {}", e))?;
+            let _ = conn.pragma_update(None, "busy_timeout", 5000);
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                .map_err(|e| format!("Failed to checkpoint backup WAL: {}", e))?;
+
+            let integrity: String = conn
+                .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+                .unwrap_or_else(|_| "unknown".to_string());
+            if integrity != "ok" {
+                return Err(format!(
+                    "The selected backup failed its integrity check: {}",
+                    integrity
+                ));
+            }
+
+            let schema_version: String = conn
+                .query_row("SELECT version_num FROM alembic_version LIMIT 1", [], |row| row.get(0))
+                .unwrap_or_default();
+            if !schema_version.is_empty() && schema_version.as_str() > CANONICAL_SCHEMA_REVISION {
+                return Err(format!(
+                    "This backup was created by a newer app (schema {}); this app supports up to {}. Update invenTory first.",
+                    schema_version, CANONICAL_SCHEMA_REVISION
+                ));
+            }
+            // Older/empty schemas are upgraded in place on the staged copy.
+            ensure_schema_tables(&conn)?;
+            ensure_day_books_tables(&conn)?;
+            stamp_canonical_revision(&conn)?;
+
+            let store: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT id, name FROM stores WHERE is_active = 1 ORDER BY created_at LIMIT 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .ok();
+            let (store_id, store_name) = store
+                .map(|(id, name)| (Some(id), Some(name)))
+                .unwrap_or((None, None));
+            let user_count = count_rows(&conn, "SELECT COUNT(*) FROM users");
+            let product_count = count_rows(&conn, "SELECT COUNT(*) FROM products");
+            let transaction_count =
+                count_rows(&conn, "SELECT COUNT(*) FROM inventory_transactions");
+            let last_entry_at: Option<String> = conn
+                .query_row(
+                    "SELECT MAX(occurred_at) FROM inventory_transactions",
+                    [],
+                    |row| row.get(0),
+                )
+                .ok()
+                .flatten();
+            drop(conn);
+
+            // The staged copy now has a checkpointed main file; remove sidecars.
+            for suffix in ["-wal", "-shm"] {
+                let _ = fs::remove_file(format!("{}{}", staging.display(), suffix));
+            }
+
+            let manifest_checksum_ok = manifest
+                .as_ref()
+                .and_then(|m| m.get("db_sha256"))
+                .and_then(|v| v.as_str())
+                .map(|expected| sha256_file(&source_db).map(|actual| actual == expected))
+                .transpose()?;
+            if manifest_checksum_ok == Some(false) {
+                return Err(
+                    "The backup's SHA-256 checksum does not match its manifest. The file may be corrupted."
+                        .to_string(),
+                );
+            }
+
+            let existing_has_data = live_db.exists()
+                && Connection::open(&live_db)
+                    .map(|c| {
+                        count_rows(&c, "SELECT COUNT(*) FROM users") > 0
+                            || count_rows(&c, "SELECT COUNT(*) FROM inventory_transactions") > 0
+                    })
+                    .unwrap_or(false);
+
+            Ok(serde_json::json!({
+                "source_path": source_db.to_string_lossy().to_string(),
+                "staging_path": staging.to_string_lossy().to_string(),
+                "store_id": store_id,
+                "store_name": store_name,
+                "backup_timestamp": manifest.as_ref().and_then(|m| m.get("backup_timestamp")).cloned(),
+                "user_count": user_count,
+                "product_count": product_count,
+                "transaction_count": transaction_count,
+                "last_entry_at": last_entry_at,
+                "schema_version": schema_version,
+                "manifest_checksum_ok": manifest_checksum_ok,
+                "existing_has_data": existing_has_data,
+            }))
+        })();
+
+        if result.is_err() {
+            cleanup_staging(&staging);
+        }
+        result
+    }
+
+    /// Atomically swap the staged, verified backup over the live database.
+    ///
+    /// The old database is kept as `*.pre-restore`; it is never deleted. The
+    /// restore is safe to re-run: re-running simply re-stages and re-verifies.
+    #[tauri::command]
+    pub async fn run_local_restore(
+        app: tauri::AppHandle,
+        staging_path: String,
+        confirm_existing: Option<bool>,
+    ) -> Result<serde_json::Value, String> {
+        tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
+            use std::fs;
+
+            let live_db = get_db_path();
+            let live_dir = live_db
+                .parent()
+                .ok_or("Failed to get database directory")?
+                .to_path_buf();
+            let staging = PathBuf::from(&staging_path);
+            if staging.parent() != Some(live_dir.as_path())
+                || !staging
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.starts_with("inven_tory_local.db.restore_"))
+                    .unwrap_or(false)
+            {
+                return Err("Invalid staged restore path.".to_string());
+            }
+            if !staging.exists() {
+                return Err("The staged backup is gone. Choose the backup again.".to_string());
+            }
+
+            emit_job(&app, "restore-progress", "verify", "Re-checking the staged backup…", 10);
+            let conn = Connection::open(&staging)
+                .map_err(|e| format!("Failed to open staged backup: {}", e))?;
+            let integrity: String = conn
+                .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+                .unwrap_or_else(|_| "unknown".to_string());
+            if integrity != "ok" {
+                return Err(format!("Staged backup failed integrity check: {}", integrity));
+            }
+            drop(conn);
+
+            let existing_has_data = live_db.exists()
+                && Connection::open(&live_db)
+                    .map(|c| {
+                        count_rows(&c, "SELECT COUNT(*) FROM users") > 0
+                            || count_rows(&c, "SELECT COUNT(*) FROM inventory_transactions") > 0
+                    })
+                    .unwrap_or(false);
+            if existing_has_data && !confirm_existing.unwrap_or(false) {
+                return Err(
+                    "This device already has local data. Confirm that it should be replaced by the backup."
+                        .to_string(),
+                );
+            }
+
+            emit_job(&app, "restore-progress", "flush", "Closing the local database…", 30);
+            // Fold the live WAL in, then release the shared connection so the
+            // file can be renamed on Windows.
+            if live_db.exists() {
+                if let Ok(live) = Connection::open(&live_db) {
+                    let _ = live.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+                }
+            }
+            close_shared_conn();
+
+            let pre_restore = PathBuf::from(format!("{}.pre-restore", live_db.display()));
+            let mut moved_old = false;
+            if live_db.exists() {
+                let _ = fs::remove_file(&pre_restore);
+                fs::rename(&live_db, &pre_restore)
+                    .map_err(|e| format!("Failed to keep a copy of the old database: {}", e))?;
+                moved_old = true;
+            }
+            for suffix in ["-wal", "-shm"] {
+                let _ = fs::remove_file(format!("{}{}", live_db.display(), suffix));
+            }
+
+            emit_job(&app, "restore-progress", "swap", "Swapping in the restored database…", 55);
+            if let Err(e) = fs::rename(&staging, &live_db) {
+                if moved_old {
+                    let _ = fs::rename(&pre_restore, &live_db);
+                }
+                return Err(format!("Failed to install the restored database: {}", e));
+            }
+
+            emit_job(&app, "restore-progress", "auth", "Auth data ready — login works now.", 70);
+            let restored = Connection::open(&live_db)
+                .map_err(|e| format!("Backup installed but could not be opened: {}", e))?;
+            let _ = restored.pragma_update(None, "journal_mode", "WAL");
+            ensure_schema_tables(&restored)?;
+            ensure_day_books_tables(&restored)?;
+            stamp_canonical_revision(&restored)?;
+
+            let user_count = count_rows(&restored, "SELECT COUNT(*) FROM users");
+            let total_tx = count_rows(&restored, "SELECT COUNT(*) FROM inventory_transactions");
+            let recent_tx = count_rows(
+                &restored,
+                "SELECT COUNT(*) FROM inventory_transactions WHERE occurred_at >= datetime('now','-30 days')",
+            );
+            let store_name: Option<String> = restored
+                .query_row(
+                    "SELECT name FROM stores WHERE is_active = 1 ORDER BY created_at LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .ok();
+            drop(restored);
+
+            emit_job(&app, "restore-progress", "recent", "Recent history available.", 85);
+            emit_job(&app, "restore-progress", "history", "Older history available.", 95);
+            emit_job(&app, "restore-progress", "done", "Restore complete.", 100);
+
+            Ok(serde_json::json!({
+                "success": true,
+                "store_name": store_name,
+                "user_count": user_count,
+                "transaction_count": total_tx,
+                "recent_transaction_count": recent_tx,
+                "old_database_kept_at": if moved_old { Some(pre_restore.to_string_lossy().to_string()) } else { None },
+            }))
+        })
+        .await
+        .map_err(|e| format!("Restore task failed: {}", e))?
+    }
+
     /// Create today's daily backup if one has not been taken yet.
     ///
     /// This command is *time*-driven: the frontend calls it from a scheduler
@@ -6658,6 +7473,7 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::local_login,
             commands::get_stores,
@@ -6689,6 +7505,10 @@ pub fn run() {
             commands::delete_transaction,
             commands::get_transfers,
             commands::get_local_transactions,
+            // Saved sale receipts (Feature 1)
+            commands::get_recent_receipts,
+            commands::get_receipt_for_edit,
+            commands::finalize_receipt_edit,
             commands::create_transfer,
             commands::dispatch_transfer,
             commands::receive_transfer,
@@ -6719,6 +7539,14 @@ pub fn run() {
             commands::create_local_backup,
             commands::restore_from_backup,
             commands::daily_backup_if_needed,
+            // Backup & transfer / local restore (Feature 2)
+            commands::pick_backup_folder,
+            commands::pick_restore_file,
+            commands::create_backup,
+            commands::get_backup_status,
+            commands::set_backup_destination,
+            commands::inspect_restore_source,
+            commands::run_local_restore,
             // Genesis wizard
             commands::check_genesis_state,
             commands::run_genesis,
