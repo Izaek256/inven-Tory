@@ -857,7 +857,7 @@ export const LAB_ENTRIES: LabEntry[] = [
     category: 'Screens',
     description: 'Sales entry workflow.',
     keywords: 'sale stock sell pos checkout',
-    sources: ['SaleStockView.tsx', 'SaleReceiptEntry.tsx'],
+    sources: ['SaleStockView.tsx', 'SaleReceiptEntry.tsx', 'RecentReceiptsSidebar.tsx'],
     render: () => (
       <LabShell currentView="sale_stock">
         <SaleStockView />

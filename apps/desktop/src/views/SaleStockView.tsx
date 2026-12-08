@@ -1,10 +1,17 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { ArrowUpCircle } from 'lucide-react';
+import { ArrowUpCircle, Check, History, Package } from 'lucide-react';
 import { searchProductsFts5, getProductsByStore } from '../services/tauriProductService';
 import {
   sellStock,
   getStockBalance,
   getLocalTransactions,
+  getRecentReceipts,
+  getReceiptForEdit,
+  updateTransaction,
+  deleteTransaction,
+  finalizeReceiptEdit,
+  type RecentReceipt,
+  type ReceiptForEdit,
 } from '../services/tauriTransactionService';
 import { Product } from '../types/product';
 import { CreateTransactionInput } from '../types/transaction';
@@ -15,24 +22,34 @@ import {
   SaleReceiptItem,
   SaleShortcutHints,
 } from '../components/SaleReceiptEntry';
+import { RecentReceiptsSidebar } from '../components/RecentReceiptsSidebar';
 
-// ─── Entry log (receipts saved in this session) ───────────────────────────────
+// ─── Recent receipts paging ──────────────────────────────────────────────────
 
-interface EntryLogItem {
-  id: string;
-  productName: string;
-  sku: string;
-  quantity: number;
-  referenceNumber: string | null;
-  customerName: string | null;
-  timestamp: string;
-}
+const RECEIPTS_PAGE_SIZE = 200;
+const SIDEBAR_STORAGE_KEY = 'inven_tory_sale_receipts_sidebar_open';
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
 export const SaleStockView: React.FC = () => {
   const { activeStoreId } = useActiveStore();
-  const [entryLog, setEntryLog] = useState<EntryLogItem[]>([]);
+
+  // Recent receipts sidebar (DB-backed)
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [recentReceipts, setRecentReceipts] = useState<RecentReceipt[]>([]);
+  const [recentTotal, setRecentTotal] = useState(0);
+  const [recentSearch, setRecentSearch] = useState('');
+  const [recentLoading, setRecentLoading] = useState(false);
+  const [recentLoadingMore, setRecentLoadingMore] = useState(false);
+  const [receiptsRefreshKey, setReceiptsRefreshKey] = useState(0);
+  const [editReceipt, setEditReceipt] = useState<ReceiptForEdit | null>(null);
+  const [receiptNotice, setReceiptNotice] = useState<string | null>(null);
 
   // Right-panel state: all products (shown by default) + live search results
   const [allProducts, setAllProducts] = useState<SearchResultItem[]>([]);
@@ -287,9 +304,6 @@ export const SaleStockView: React.FC = () => {
         }
       }
 
-      const timestamp = new Date().toLocaleTimeString();
-      const savedEntries: EntryLogItem[] = [];
-
       for (const item of items) {
         const input: CreateTransactionInput = {
           store_id: activeStoreId,
@@ -310,29 +324,210 @@ export const SaleStockView: React.FC = () => {
             error: String(err instanceof Error ? err.message : err),
           };
         }
-
-        const product = productMap.get(item.productId);
-        savedEntries.push({
-          id: `${item.productId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          productName: item.productName,
-          sku: product?.sku ?? '',
-          quantity: item.quantity,
-          referenceNumber: receiptNumber,
-          customerName,
-          timestamp,
-        });
       }
 
       // Refresh the panel's stock labels from the database after the receipt
       // lands, so repeated products and multiple rows stay accurate.
       void loadAllProducts();
-
-      if (savedEntries.length > 0) {
-        setEntryLog((prev) => [...savedEntries, ...prev]);
-      }
+      setReceiptsRefreshKey((k) => k + 1);
       return { ok: true };
     },
-    [activeStoreId, productMap, sessionUserId, sessionDeviceId, loadAllProducts],
+    [activeStoreId, sessionUserId, sessionDeviceId, loadAllProducts],
+  );
+
+  // ── Recent receipts (DB-backed sidebar) ──────────────────────────────────
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_STORAGE_KEY, sidebarOpen ? '1' : '0');
+    } catch {
+      // storage unavailable — the toggle still works for this session
+    }
+  }, [sidebarOpen]);
+
+  useEffect(() => {
+    if (!activeStoreId) {
+      setRecentReceipts([]);
+      setRecentTotal(0);
+      setRecentLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setRecentLoading(true);
+    const timer = setTimeout(async () => {
+      const page = await getRecentReceipts(activeStoreId, recentSearch, RECEIPTS_PAGE_SIZE, 0);
+      if (cancelled) return;
+      setRecentReceipts(page.items);
+      setRecentTotal(page.total);
+      setRecentLoading(false);
+    }, 200);
+    return (): void => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [activeStoreId, recentSearch, receiptsRefreshKey]);
+
+  const loadMoreReceipts = useCallback(async (): Promise<void> => {
+    if (!activeStoreId || recentLoadingMore) return;
+    setRecentLoadingMore(true);
+    try {
+      const page = await getRecentReceipts(
+        activeStoreId,
+        recentSearch,
+        RECEIPTS_PAGE_SIZE,
+        recentReceipts.length,
+      );
+      setRecentTotal(page.total);
+      setRecentReceipts((prev) => [...prev, ...page.items]);
+    } finally {
+      setRecentLoadingMore(false);
+    }
+  }, [activeStoreId, recentSearch, recentReceipts.length, recentLoadingMore]);
+
+  const handleOpenReceipt = useCallback(
+    async (receiptNumber: string): Promise<void> => {
+      if (!activeStoreId) return;
+      if (editReceipt && editReceipt.reference_number !== receiptNumber) {
+        if (!window.confirm('Discard unsaved changes to the receipt you are editing?')) {
+          return;
+        }
+      }
+      try {
+        const loaded = await getReceiptForEdit(activeStoreId, receiptNumber);
+        setEditReceipt(loaded);
+        setReceiptNotice(null);
+        setSidebarOpen(true);
+      } catch (err) {
+        setReceiptNotice(
+          `Could not open receipt ${receiptNumber}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    },
+    [activeStoreId, editReceipt],
+  );
+
+  const handleCloseEdit = useCallback(
+    (saved?: boolean): void => {
+      setEditReceipt(null);
+      if (saved) {
+        setReceiptsRefreshKey((k) => k + 1);
+        void loadAllProducts();
+      }
+    },
+    [loadAllProducts],
+  );
+
+  const handleUpdateReceipt = useCallback(
+    async (payload: {
+      receiptNumber: string;
+      customerName: string | null;
+      items: SaleReceiptItem[];
+    }): Promise<{ ok: boolean; error?: string; message?: string }> => {
+      if (!activeStoreId || !editReceipt) {
+        return { ok: false, error: 'No saved receipt is loaded.' };
+      }
+      const original = editReceipt.lines;
+      const originalById = new Map(original.map((line) => [line.transaction_id, line]));
+
+      // Pre-flight the net stock increase per product. Deletes free stock
+      // first, so only the positive difference needs to be available.
+      const desired = new Map<string, number>();
+      for (const item of payload.items) {
+        desired.set(item.productId, (desired.get(item.productId) ?? 0) + item.quantity);
+      }
+      const before = new Map<string, number>();
+      for (const line of original) {
+        before.set(line.product_id, (before.get(line.product_id) ?? 0) + line.quantity);
+      }
+      for (const [productId, quantity] of desired) {
+        const extra = quantity - (before.get(productId) ?? 0);
+        if (extra <= 0) continue;
+        try {
+          const balance = await getStockBalance(activeStoreId, productId);
+          if (extra > balance.quantity) {
+            const name =
+              payload.items.find((item) => item.productId === productId)?.productName ?? productId;
+            return {
+              ok: false,
+              error: `Insufficient stock for ${name}. Available quantity: ${balance.quantity}. Cannot sell ${extra} more units.`,
+            };
+          }
+        } catch {
+          // Let the authoritative write path reject if the read failed.
+        }
+      }
+
+      const keptIds = new Set(
+        payload.items.map((item) => item.transactionId).filter((id): id is string => !!id),
+      );
+      const deletes = new Set<string>();
+      const updates: Array<{ transactionId: string; quantity: number }> = [];
+      const inserts: SaleReceiptItem[] = [];
+
+      for (const item of payload.items) {
+        if (!item.transactionId) {
+          inserts.push(item);
+          continue;
+        }
+        const originalLine = originalById.get(item.transactionId);
+        if (!originalLine) {
+          inserts.push({ ...item, transactionId: null });
+        } else if (originalLine.product_id !== item.productId) {
+          // Product cannot be changed in place — replace the line.
+          deletes.add(item.transactionId);
+          inserts.push({ ...item, transactionId: null });
+        } else if (originalLine.quantity !== item.quantity) {
+          updates.push({ transactionId: item.transactionId, quantity: item.quantity });
+        }
+      }
+      for (const line of original) {
+        if (!keptIds.has(line.transaction_id)) deletes.add(line.transaction_id);
+      }
+
+      try {
+        // Reuse the Day Books mutation commands exactly: they adjust stock and
+        // reset the outbox event for the same transaction_id.
+        for (const transactionId of deletes) {
+          await deleteTransaction(transactionId);
+        }
+        for (const update of updates) {
+          await updateTransaction({
+            transaction_id: update.transactionId,
+            quantity_delta: -update.quantity,
+            reference_number: payload.receiptNumber,
+          });
+        }
+        for (const item of inserts) {
+          await sellStock({
+            store_id: activeStoreId,
+            product_id: item.productId,
+            movement_type: 'SALE',
+            quantity: item.quantity,
+            reference_number: payload.receiptNumber,
+            customer_name: payload.customerName ?? undefined,
+            user_id: sessionUserId,
+            device_id: sessionDeviceId,
+          });
+        }
+        await finalizeReceiptEdit(activeStoreId, payload.receiptNumber, payload.customerName);
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+
+      const totalUnits = payload.items.reduce((sum, item) => sum + item.quantity, 0);
+      const message = `Receipt ${payload.receiptNumber} updated: now ${payload.items.length} item${
+        payload.items.length === 1 ? '' : 's'
+      }, ${totalUnits} unit${totalUnits === 1 ? '' : 's'} (${inserts.length} added)`;
+      setReceiptNotice(message);
+      void loadAllProducts();
+      return { ok: true, message };
+    },
+    [activeStoreId, editReceipt, sessionUserId, sessionDeviceId, loadAllProducts],
   );
 
   // ── Render ────────────────────────────────────────────────────────────────
@@ -344,7 +539,15 @@ export const SaleStockView: React.FC = () => {
       style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 }}
     >
       {/* Header */}
-      <div className="view-header">
+      <div
+        className="view-header"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '12px',
+        }}
+      >
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <ArrowUpCircle size={24} color="var(--it-green)" />
           <div>
@@ -354,6 +557,43 @@ export const SaleStockView: React.FC = () => {
             </p>
           </div>
         </div>
+        <button
+          type="button"
+          onClick={() => setSidebarOpen((open) => !open)}
+          data-testid="toggle-recent-receipts"
+          aria-pressed={sidebarOpen}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px',
+            padding: '6px 10px',
+            border: `1px solid ${sidebarOpen ? 'var(--amber)' : 'var(--it-border)'}`,
+            borderRadius: 'var(--it-r-sm)',
+            backgroundColor: sidebarOpen ? 'var(--amber-tint)' : 'var(--it-card)',
+            color: sidebarOpen ? 'var(--amber-ink)' : 'var(--it-text-secondary)',
+            fontSize: '12px',
+            fontWeight: 600,
+            cursor: 'pointer',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <History size={14} aria-hidden="true" />
+          {sidebarOpen ? <Package size={14} aria-hidden="true" /> : null}
+          {sidebarOpen ? 'Show products' : 'Recent receipts'}
+          <span
+            style={{
+              fontFamily: 'var(--it-font-mono)',
+              fontSize: '11px',
+              padding: '1px 6px',
+              borderRadius: '999px',
+              backgroundColor: 'var(--it-card)',
+              border: '1px solid var(--it-border)',
+              color: 'var(--it-text-secondary)',
+            }}
+          >
+            {recentTotal}
+          </span>
+        </button>
       </div>
 
       {!activeStoreId ? (
@@ -373,103 +613,45 @@ export const SaleStockView: React.FC = () => {
         </div>
       ) : (
         <>
+          {receiptNotice && (
+            <div
+              className="it-toast it-toast--success"
+              data-testid="sale-receipt-notice"
+              style={{ marginBottom: '12px' }}
+            >
+              <Check size={16} aria-hidden="true" />
+              <span>{receiptNotice}</span>
+            </div>
+          )}
+
           <SaleReceiptEntry
-            key={activeStoreId}
+            key={`${activeStoreId}:${editReceipt?.reference_number ?? 'new'}`}
             allItems={allProducts}
             suggestions={searchResults}
             searchQuery={searchQuery}
             onSearchQueryChange={handleSearchQueryChange}
             resolveProduct={resolveProduct}
             validateReceipt={handleValidateReceipt}
-            onSave={handleSaveReceipt}
+            onSave={editReceipt ? handleUpdateReceipt : handleSaveReceipt}
+            editMode={editReceipt}
+            onCloseEdit={handleCloseEdit}
+            onOpenDuplicate={(receiptNumber) => void handleOpenReceipt(receiptNumber)}
+            hideProductsPanel={sidebarOpen}
+            rightPanel={
+              <RecentReceiptsSidebar
+                receipts={recentReceipts}
+                total={recentTotal}
+                search={recentSearch}
+                loading={recentLoading}
+                hasMore={recentReceipts.length < recentTotal}
+                loadingMore={recentLoadingMore}
+                activeReference={editReceipt?.reference_number ?? null}
+                onSearchChange={setRecentSearch}
+                onSelect={(receiptNumber) => void handleOpenReceipt(receiptNumber)}
+                onLoadMore={() => void loadMoreReceipts()}
+              />
+            }
           />
-
-          {/* ── Session entry log ──────────────────────────────────────── */}
-          {entryLog.length > 0 && (
-            <div style={{ marginTop: '16px', maxHeight: '30%', flexShrink: 0, overflowY: 'auto' }}>
-              <h3
-                style={{
-                  marginBottom: '12px',
-                  fontSize: '16px',
-                  fontWeight: 600,
-                  color: 'var(--it-text-primary)',
-                }}
-              >
-                Entry Log
-              </h3>
-              <div
-                style={{
-                  border: '1px solid var(--it-border)',
-                  borderRadius: 'var(--it-r-md)',
-                  overflow: 'hidden',
-                }}
-              >
-                <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-                  <thead>
-                    <tr
-                      style={{
-                        backgroundColor: 'var(--it-surface)',
-                        borderBottom: '1px solid var(--it-border)',
-                      }}
-                    >
-                      {['Product', 'SKU', 'Qty', 'Receipt No.', 'Customer', 'Time'].map((h) => (
-                        <th
-                          key={h}
-                          style={{
-                            padding: '8px 12px',
-                            textAlign: 'left',
-                            fontSize: '11px',
-                            fontWeight: 600,
-                            textTransform: 'uppercase',
-                            letterSpacing: 'var(--it-tracking-label)',
-                            color: 'var(--it-text-secondary)',
-                          }}
-                        >
-                          {h}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {entryLog.map((item) => (
-                      <tr key={item.id} style={{ borderBottom: '1px solid var(--it-border)' }}>
-                        <td style={{ padding: '8px 12px', fontWeight: 500 }}>{item.productName}</td>
-                        <td
-                          style={{
-                            padding: '8px 12px',
-                            fontFamily: 'var(--it-font-mono)',
-                            fontSize: '12px',
-                          }}
-                        >
-                          {item.sku}
-                        </td>
-                        <td
-                          style={{
-                            padding: '8px 12px',
-                            fontFamily: 'var(--it-font-mono)',
-                            textAlign: 'right',
-                          }}
-                        >
-                          {item.quantity}
-                        </td>
-                        <td style={{ padding: '8px 12px' }}>{item.referenceNumber ?? '—'}</td>
-                        <td style={{ padding: '8px 12px' }}>{item.customerName ?? '—'}</td>
-                        <td
-                          style={{
-                            padding: '8px 12px',
-                            color: 'var(--it-text-secondary)',
-                            fontSize: '12px',
-                          }}
-                        >
-                          {item.timestamp}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
 
           <SaleShortcutHints />
         </>

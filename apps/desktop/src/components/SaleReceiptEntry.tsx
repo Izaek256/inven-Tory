@@ -1,16 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Check, Lock, X } from 'lucide-react';
+import { AlertCircle, Check, Lock, PencilLine, X } from 'lucide-react';
 import { LiveSearchPanel, SearchResultItem } from '@invenTory/ui';
+import type { ReceiptForEdit } from '../services/tauriTransactionService';
 
 export interface SaleReceiptItem {
   productId: string;
   productName: string;
   quantity: number;
+  /** Set for a row that already exists in SQLite (edit mode only). */
+  transactionId?: string | null;
 }
 
 export interface SaleSaveResult {
   ok: boolean;
   error?: string;
+  /** Optional message shown by the view after an edit save. */
+  message?: string;
 }
 
 interface SaleRow {
@@ -19,6 +24,8 @@ interface SaleRow {
   productId: string | null;
   quantity: string;
   committed: boolean;
+  transactionId: string | null;
+  isNew?: boolean;
 }
 
 type HeaderField = 'receipt' | 'customer';
@@ -39,10 +46,19 @@ export interface SaleReceiptEntryProps {
     customerName: string | null;
     items: SaleReceiptItem[];
   }) => Promise<SaleSaveResult>;
+  /** Loaded saved receipt. When set, the entry is in edit mode. */
+  editMode?: ReceiptForEdit | null;
+  /** Close the loaded receipt, optionally after a successful save. */
+  onCloseEdit?: (saved?: boolean) => void;
+  /** Load edit mode for a duplicate receipt number. */
+  onOpenDuplicate?: (receiptNumber: string) => void;
+  /** Replace the ALL PRODUCTS panel with the receipt sidebar. */
+  hideProductsPanel?: boolean;
+  rightPanel?: React.ReactNode;
 }
 
 let rowSeq = 0;
-function createRow(): SaleRow {
+function createRow(overrides: Partial<SaleRow> = {}): SaleRow {
   rowSeq += 1;
   return {
     id: `sale-row-${Date.now()}-${rowSeq}`,
@@ -50,6 +66,8 @@ function createRow(): SaleRow {
     productId: null,
     quantity: '1',
     committed: false,
+    transactionId: null,
+    ...overrides,
   };
 }
 
@@ -137,16 +155,43 @@ export function SaleReceiptEntry({
   resolveProduct,
   validateReceipt,
   onSave,
+  editMode,
+  onCloseEdit,
+  onOpenDuplicate,
+  hideProductsPanel,
+  rightPanel,
 }: SaleReceiptEntryProps): React.ReactElement {
-  const [receiptNumber, setReceiptNumber] = useState('');
-  const [customerName, setCustomerName] = useState('');
-  const [rows, setRows] = useState<SaleRow[]>(() => [createRow()]);
-  const [focus, setFocus] = useState<FocusTarget>({ kind: 'header', field: 'receipt' });
+  const [initialRows] = useState<SaleRow[]>(() => {
+    if (!editMode) return [createRow()];
+    return [
+      ...editMode.lines.map((line) =>
+        createRow({
+          productName: line.product_name,
+          productId: line.product_id,
+          quantity: String(line.quantity),
+          committed: true,
+          transactionId: line.transaction_id,
+        }),
+      ),
+      createRow({ isNew: true }),
+    ];
+  });
+  const initialBlankRow = initialRows[initialRows.length - 1];
+
+  const [receiptNumber, setReceiptNumber] = useState(editMode?.reference_number ?? '');
+  const [customerName, setCustomerName] = useState(editMode?.customer_name ?? '');
+  const [rows, setRows] = useState<SaleRow[]>(initialRows);
+  const [focus, setFocus] = useState<FocusTarget>(() =>
+    editMode
+      ? { kind: 'row', rowId: initialBlankRow.id, field: 'product' }
+      : { kind: 'header', field: 'receipt' },
+  );
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [escArmed, setEscArmed] = useState(false);
+  const [duplicateReceipt, setDuplicateReceipt] = useState<string | null>(null);
 
   const refs = useRef<Record<string, HTMLInputElement | null>>({});
   const validateSeq = useRef(0);
@@ -234,19 +279,21 @@ export function SaleReceiptEntry({
     if (seq !== validateSeq.current) return;
     if (duplicate) {
       setError(duplicate);
+      setDuplicateReceipt(trimmed);
       return;
     }
     setReceiptNumber(trimmed);
     setError(null);
+    setDuplicateReceipt(null);
     setSuccess(null);
     setFocusTarget({ kind: 'header', field: 'customer' });
   }, [receiptNumber, validateReceipt, setFocusTarget]);
 
   const handleCustomerEnter = useCallback((): void => {
     setError(null);
-    const first = rows[0] ?? createRow();
-    if (rows.length === 0) setRows([first]);
-    setFocusTarget({ kind: 'row', rowId: first.id, field: 'product' });
+    const blank = rows.find((r) => !r.committed) ?? rows[0] ?? createRow();
+    if (rows.length === 0) setRows([blank]);
+    setFocusTarget({ kind: 'row', rowId: blank.id, field: 'product' });
   }, [rows, setFocusTarget]);
 
   // ── Rows ──────────────────────────────────────────────────────────────────
@@ -383,7 +430,12 @@ export function SaleReceiptEntry({
       if (!Number.isFinite(qty) || qty < 1 || !Number.isInteger(qty)) {
         return { items: [], error: 'Quantity must be at least 1.' };
       }
-      items.push({ productId: resolved.id, productName: resolved.name, quantity: qty });
+      items.push({
+        productId: resolved.id,
+        productName: resolved.name,
+        quantity: qty,
+        transactionId: row.transactionId,
+      });
     }
     return { items, error: null };
   }, [rows, resolveRowProduct]);
@@ -392,7 +444,8 @@ export function SaleReceiptEntry({
     if (saving) return;
     setSuccess(null);
 
-    const receipt = receiptNumber.trim();
+    const editing = !!editMode;
+    const receipt = editing ? editMode!.reference_number : receiptNumber.trim();
     if (!receipt) {
       setError('Receipt No. is required.');
       setFocusTarget({ kind: 'header', field: 'receipt' });
@@ -404,11 +457,15 @@ export function SaleReceiptEntry({
       return;
     }
 
-    const duplicate = await validateReceipt(receipt);
-    if (duplicate) {
-      setError(duplicate);
-      setFocusTarget({ kind: 'header', field: 'receipt' });
-      return;
+    // A saved receipt is already unique; only a new receipt needs the check.
+    if (!editing) {
+      const duplicate = await validateReceipt(receipt);
+      if (duplicate) {
+        setError(duplicate);
+        setDuplicateReceipt(receipt);
+        setFocusTarget({ kind: 'header', field: 'receipt' });
+        return;
+      }
     }
 
     const collected = collectItems();
@@ -435,6 +492,12 @@ export function SaleReceiptEntry({
       return;
     }
 
+    if (editing) {
+      setSuccess(result.message ?? `Receipt ${receipt} updated.`);
+      onCloseEdit?.(true);
+      return;
+    }
+
     const units = collected.items.reduce((sum, item) => sum + item.quantity, 0);
     setSuccess(
       `Receipt ${receipt} saved — ${collected.items.length} item${
@@ -449,11 +512,13 @@ export function SaleReceiptEntry({
     setFocusTarget({ kind: 'header', field: 'receipt' });
   }, [
     saving,
+    editMode,
     receiptNumber,
     validateReceipt,
     collectItems,
     onSave,
     customerName,
+    onCloseEdit,
     resetSearch,
     setFocusTarget,
   ]);
@@ -538,6 +603,28 @@ export function SaleReceiptEntry({
     setFocusTarget({ kind: 'header', field: 'receipt' });
   }, [resetSearch, setFocusTarget]);
 
+  const existingKey = rows
+    .filter((r) => r.transactionId)
+    .map((r) => `${r.transactionId}:${r.productId}:${r.quantity}`)
+    .sort()
+    .join('|');
+  const initialKey = (editMode?.lines ?? [])
+    .map((l) => `${l.transaction_id}:${l.product_id}:${l.quantity}`)
+    .sort()
+    .join('|');
+  const hasAddedRows = rows.some(
+    (r) =>
+      !r.transactionId && (r.committed || r.productName.trim() !== '' || r.quantity.trim() !== '1'),
+  );
+  const customerChanged = (editMode?.customer_name ?? '') !== customerName.trim();
+  const editDirty = !!editMode && (existingKey !== initialKey || hasAddedRows || customerChanged);
+
+  const requestClose = useCallback((): void => {
+    if (!onCloseEdit) return;
+    if (editDirty && !window.confirm('Discard unsaved changes to this receipt?')) return;
+    onCloseEdit(false);
+  }, [editDirty, onCloseEdit]);
+
   const handleBack = useCallback((): void => {
     setEscArmed(false);
     setError(null);
@@ -582,10 +669,15 @@ export function SaleReceiptEntry({
           return;
         }
         if (escArmed) {
-          resetAll();
+          if (editMode) requestClose();
+          else resetAll();
         } else {
           setEscArmed(true);
-          setError('Press Esc again to discard this receipt.');
+          setError(
+            editMode
+              ? 'Press Esc again to close this receipt without saving.'
+              : 'Press Esc again to discard this receipt.',
+          );
         }
         return;
       }
@@ -606,12 +698,24 @@ export function SaleReceiptEntry({
         setEscArmed(false);
       }
     },
-    [saving, receiptNumber, customerName, rows, escArmed, resetAll, attemptSave, handleBack],
+    [
+      saving,
+      receiptNumber,
+      customerName,
+      rows,
+      escArmed,
+      resetAll,
+      attemptSave,
+      handleBack,
+      editMode,
+      requestClose,
+    ],
   );
 
   // ── Render ────────────────────────────────────────────────────────────────
 
   const headerLocked = focus.kind === 'row';
+  const editing = !!editMode;
   const committedRows = rows.filter((r) => r.committed);
   const totalUnits = committedRows.reduce((sum, r) => sum + (Number(r.quantity) || 0), 0);
   const activeRowId = focus.kind === 'row' ? focus.rowId : null;
@@ -630,6 +734,57 @@ export function SaleReceiptEntry({
       onKeyDown={handleGlobalKeyDown}
       style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 }}
     >
+      {/* Edit-mode banner */}
+      {editing && (
+        <div
+          data-testid="sale-edit-banner"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            flexWrap: 'wrap',
+            padding: '8px 12px',
+            marginBottom: '10px',
+            border: '1px solid var(--amber)',
+            borderRadius: 'var(--it-r-md)',
+            backgroundColor: 'var(--amber-tint)',
+            color: 'var(--amber-ink)',
+            fontSize: '12px',
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+            <PencilLine size={16} aria-hidden="true" />
+            <span>
+              Editing saved receipt <strong>#{editMode!.reference_number}</strong>
+              {editMode!.first_saved_at && (
+                <span style={{ fontWeight: 400 }}>
+                  {' '}
+                  · saved {new Date(editMode!.first_saved_at).toLocaleString()}
+                </span>
+              )}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={requestClose}
+            disabled={saving}
+            data-testid="sale-close-edit"
+            style={{
+              border: '1px solid var(--amber)',
+              background: 'var(--it-card)',
+              color: 'var(--amber-ink)',
+              borderRadius: 'var(--it-r-sm)',
+              padding: '3px 8px',
+              fontSize: '11px',
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Close without saving
+          </button>
+        </div>
+      )}
       {/* Receipt header */}
       <div
         data-testid="sale-receipt-header"
@@ -667,7 +822,7 @@ export function SaleReceiptEntry({
               refs.current['header-receipt'] = el;
             }}
             value={receiptNumber}
-            disabled={headerLocked || saving}
+            disabled={headerLocked || saving || editing}
             inputMode="numeric"
             pattern="[0-9]*"
             onChange={(e) => {
@@ -675,6 +830,7 @@ export function SaleReceiptEntry({
               // or pasted so an invalid value can never be committed.
               setReceiptNumber(e.target.value.replace(/\D/g, ''));
               setError(null);
+              setDuplicateReceipt(null);
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
@@ -683,7 +839,7 @@ export function SaleReceiptEntry({
               }
             }}
             placeholder="Enter receipt number"
-            style={headerInputStyle(!headerLocked)}
+            style={headerInputStyle(!headerLocked && !editing)}
           />
         </div>
 
@@ -709,7 +865,7 @@ export function SaleReceiptEntry({
               refs.current['header-customer'] = el;
             }}
             value={customerName}
-            disabled={headerLocked || saving}
+            disabled={saving || (headerLocked && !editing)}
             onChange={(e) => {
               setCustomerName(e.target.value);
               setError(null);
@@ -721,11 +877,11 @@ export function SaleReceiptEntry({
               }
             }}
             placeholder="As written on the paper receipt"
-            style={headerInputStyle(!headerLocked)}
+            style={headerInputStyle(!(headerLocked && !editing))}
           />
         </div>
 
-        {headerLocked && (
+        {headerLocked && !editing && (
           <span
             title="Receipt header locked — Shift+Backspace to edit"
             style={{
@@ -746,10 +902,31 @@ export function SaleReceiptEntry({
         <div
           className="it-toast it-toast--error"
           data-testid="sale-error-banner"
-          style={{ marginBottom: '12px' }}
+          style={{ marginBottom: duplicateReceipt ? '8px' : '12px' }}
         >
           <AlertCircle size={16} aria-hidden="true" />
           <span>{error}</span>
+        </div>
+      )}
+      {duplicateReceipt && onOpenDuplicate && (
+        <div style={{ marginBottom: '12px' }}>
+          <button
+            type="button"
+            onClick={() => onOpenDuplicate(duplicateReceipt)}
+            data-testid="sale-open-duplicate"
+            style={{
+              border: '1px solid var(--amber)',
+              background: 'var(--amber-tint)',
+              color: 'var(--amber-ink)',
+              borderRadius: 'var(--it-r-sm)',
+              padding: '4px 10px',
+              fontSize: '12px',
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Open it to add entries
+          </button>
         </div>
       )}
       {success && (
@@ -814,7 +991,26 @@ export function SaleReceiptEntry({
                         fontFamily: 'var(--it-font-mono)',
                       }}
                     >
-                      {rowIndex + 1}
+                      {row.isNew && editing ? (
+                        <span
+                          data-testid={`row-new-${rowIndex}`}
+                          style={{
+                            display: 'inline-block',
+                            fontSize: '9px',
+                            fontWeight: 700,
+                            letterSpacing: '0.04em',
+                            padding: '1px 4px',
+                            borderRadius: 'var(--it-r-sm)',
+                            border: '1px solid var(--amber)',
+                            color: 'var(--amber-ink)',
+                            backgroundColor: 'var(--amber-tint)',
+                          }}
+                        >
+                          NEW
+                        </span>
+                      ) : (
+                        rowIndex + 1
+                      )}
                     </td>
                     <td style={{ padding: '3px 4px' }}>
                       <input
@@ -955,28 +1151,33 @@ export function SaleReceiptEntry({
           )}
         </div>
 
-        {/* Right: existing ALL PRODUCTS panel */}
+        {/* Right: ALL PRODUCTS panel, or the Recent receipts sidebar */}
         <div
           style={{
-            flex: '0 0 38%',
-            maxWidth: '380px',
+            flex: hideProductsPanel ? '0 0 34%' : '0 0 38%',
+            maxWidth: hideProductsPanel ? '420px' : '380px',
             minHeight: 0,
-            alignSelf: 'flex-start',
+            alignSelf: hideProductsPanel ? 'stretch' : 'flex-start',
+            display: 'flex',
           }}
         >
-          <LiveSearchPanel
-            query={searchQuery}
-            results={suggestions}
-            allItems={allItems}
-            onSelect={handlePanelSelect}
-            highlightedIndex={highlightedIndex}
-            onHighlightedIndexChange={setHighlightedIndex}
-            onHistorySelect={(term) => {
-              onSearchQueryChange(term);
-              setHighlightedIndex(-1);
-            }}
-            dataTestid="live-search-panel"
-          />
+          {hideProductsPanel ? (
+            (rightPanel ?? null)
+          ) : (
+            <LiveSearchPanel
+              query={searchQuery}
+              results={suggestions}
+              allItems={allItems}
+              onSelect={handlePanelSelect}
+              highlightedIndex={highlightedIndex}
+              onHighlightedIndexChange={setHighlightedIndex}
+              onHistorySelect={(term) => {
+                onSearchQueryChange(term);
+                setHighlightedIndex(-1);
+              }}
+              dataTestid="live-search-panel"
+            />
+          )}
         </div>
       </div>
     </div>
