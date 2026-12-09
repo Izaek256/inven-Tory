@@ -42,7 +42,13 @@ import {
   listLocalBackups,
   createLocalBackup,
   restoreFromBackup,
+  pickBackupFolder,
+  createBackup,
+  getBackupStatus,
+  setBackupDestination,
   type BackupInfo,
+  type BackupResult,
+  type BackupStatus,
 } from '../services/tauriDataService';
 import { useUpdater } from '../context/UpdaterContext';
 
@@ -90,6 +96,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ currentUser, onLogou
   const [creatingBackup, setCreatingBackup] = useState(false);
   const [restoringBackup, setRestoringBackup] = useState<string | null>(null);
 
+  // Backup & transfer (folder + manifest, Feature 2A)
+  const [transferStatus, setTransferStatus] = useState<BackupStatus | null>(null);
+  const [transferDestination, setTransferDestination] = useState<string | null>(null);
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [transferStep, setTransferStep] = useState<string | null>(null);
+  const [transferError, setTransferError] = useState<string | null>(null);
+  const [transferResult, setTransferResult] = useState<BackupResult | null>(null);
+
   const { theme, toggleTheme } = useTheme();
   const isDark = theme === 'dark';
 
@@ -121,7 +135,56 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ currentUser, onLogou
   useEffect(() => {
     void fetchStores();
     void fetchBackups();
+    void getBackupStatus().then((status) => {
+      setTransferStatus(status);
+      setTransferDestination(status.destination);
+    });
   }, [fetchStores, fetchBackups]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void (async () => {
+      try {
+        const { listen } = await import('@tauri-apps/api/event');
+        unlisten = await listen<{ message: string }>('backup-progress', (event) => {
+          setTransferStep(event.payload.message);
+        });
+      } catch {
+        // Events are unavailable outside the desktop runtime.
+      }
+    })();
+    return () => unlisten?.();
+  }, []);
+
+  const handleChooseBackupLocation = async (): Promise<void> => {
+    try {
+      const picked = await pickBackupFolder();
+      if (!picked) return;
+      await setBackupDestination(picked);
+      setTransferDestination(picked);
+    } catch (err) {
+      setTransferError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleBackUpNow = async (): Promise<void> => {
+    if (transferBusy) return;
+    setTransferBusy(true);
+    setTransferError(null);
+    setTransferResult(null);
+    setTransferStep('Starting…');
+    try {
+      const result = await createBackup(transferDestination);
+      setTransferResult(result);
+      setTransferStatus(await getBackupStatus());
+      await fetchBackups();
+    } catch (err) {
+      setTransferError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTransferBusy(false);
+      setTransferStep(null);
+    }
+  };
 
   const handleLogout = async (): Promise<void> => {
     if (!onLogout) return;
@@ -588,6 +651,153 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ currentUser, onLogou
           )}
         </div>
       )}
+
+      {/* Backup & transfer (Feature 2A) */}
+      <div className="sheet" style={{ marginTop: 16 }}>
+        <div className="sheet-head">
+          <div>
+            <h2>Backup &amp; transfer</h2>
+            <p>
+              Save a complete copy of this device&apos;s data to a folder you choose, for moving it
+              to another computer or keeping off-device.
+            </p>
+          </div>
+          <button
+            className="btn btn-primary btn-sm"
+            onClick={() => void handleBackUpNow()}
+            disabled={transferBusy}
+            type="button"
+            data-testid="backup-transfer-now"
+          >
+            <Download size={14} /> {transferBusy ? 'Backing up…' : 'Back up now'}
+          </button>
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            border: '1px solid var(--it-border)',
+            padding: '10px 12px',
+            marginBottom: 12,
+          }}
+        >
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div
+              style={{
+                fontSize: 11,
+                textTransform: 'uppercase',
+                color: 'var(--it-text-secondary)',
+              }}
+            >
+              Destination
+            </div>
+            <div
+              data-testid="backup-transfer-destination"
+              style={{
+                fontFamily: 'var(--it-font-mono)',
+                fontSize: 12,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {transferDestination || 'Default app folder (backups)'}
+            </div>
+          </div>
+          <button
+            className="btn btn-outline btn-sm"
+            onClick={() => void handleChooseBackupLocation()}
+            disabled={transferBusy}
+            type="button"
+            data-testid="backup-transfer-choose"
+          >
+            Choose location…
+          </button>
+        </div>
+
+        {transferStep && (
+          <p
+            role="status"
+            style={{ fontSize: 12, color: 'var(--it-text-secondary)', marginBottom: 10 }}
+          >
+            {transferStep}
+          </p>
+        )}
+
+        {transferError && (
+          <div
+            role="alert"
+            data-testid="backup-transfer-error"
+            style={{
+              display: 'flex',
+              gap: 8,
+              alignItems: 'flex-start',
+              border: '1px solid var(--red)',
+              background: 'var(--red-tint)',
+              padding: '8px 12px',
+              fontSize: 12,
+              marginBottom: 10,
+            }}
+          >
+            <XCircle size={14} color="var(--red)" style={{ flexShrink: 0, marginTop: 1 }} />
+            <span>{transferError}</span>
+          </div>
+        )}
+
+        {transferResult && (
+          <div
+            data-testid="backup-transfer-result"
+            style={{ border: '1px solid var(--it-border)', padding: '10px 12px', marginBottom: 10 }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <CheckCircle size={14} color="var(--it-green)" />
+              <span style={{ fontWeight: 600 }}>Backup complete</span>
+            </div>
+            <div
+              style={{
+                fontFamily: 'var(--it-font-mono)',
+                fontSize: 11,
+                wordBreak: 'break-all',
+                marginTop: 6,
+              }}
+            >
+              {transferResult.folder}
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--it-text-secondary)', marginTop: 4 }}>
+              {(transferResult.size / 1024).toFixed(1)} KB · {transferResult.manifest.user_count}{' '}
+              user
+              {transferResult.manifest.user_count === 1 ? '' : 's'} ·{' '}
+              {transferResult.manifest.record_counts.transactions} transactions ·{' '}
+              {(transferResult.duration_ms / 1000).toFixed(1)}s
+            </div>
+          </div>
+        )}
+
+        <p style={{ fontSize: 12, color: 'var(--it-text-secondary)', margin: 0 }}>
+          Last backup:{' '}
+          {transferStatus?.last_backup?.created_at
+            ? new Date(transferStatus.last_backup.created_at).toLocaleString()
+            : 'none yet'}
+        </p>
+        <p
+          style={{
+            display: 'flex',
+            gap: 8,
+            alignItems: 'flex-start',
+            fontSize: 12,
+            color: 'var(--amber-ink)',
+            margin: '10px 0 0',
+          }}
+        >
+          <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 1 }} />
+          <span>
+            The backup contains user accounts, password hashes, settings and pending sync data. Keep
+            it somewhere private.
+          </span>
+        </p>
+      </div>
 
       {/* Backup & Restore — kept as sheet to stay consistent */}
       <div className="sheet" style={{ marginTop: 16 }}>

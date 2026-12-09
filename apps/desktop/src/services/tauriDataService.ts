@@ -319,3 +319,118 @@ export async function dailyBackupIfNeeded(): Promise<BackupInfo | null> {
   }
   return null;
 }
+
+// ---------------------------------------------------------------------------
+// Backup & transfer (Feature 2A)
+// ---------------------------------------------------------------------------
+
+export interface BackupRecordCounts {
+  products: number;
+  transactions: number;
+  pending_sync: number;
+}
+
+export interface BackupManifest {
+  app_version: string;
+  db_schema_version: string;
+  store_id: string | null;
+  store_name: string | null;
+  backup_timestamp: string;
+  user_count: number;
+  record_counts: BackupRecordCounts;
+  last_entry_at: string | null;
+  db_file: string;
+  db_size: number;
+  db_sha256: string;
+}
+
+export interface BackupResult {
+  folder: string;
+  path: string;
+  size: number;
+  created_at: string;
+  duration_ms: number;
+  manifest: BackupManifest;
+}
+
+export interface BackupStatus {
+  destination: string | null;
+  last_backup: {
+    folder: string;
+    created_at: string | null;
+    size: number | null;
+  } | null;
+}
+
+export async function pickBackupFolder(): Promise<string | null> {
+  if (!isTauriEnvironment()) return null;
+  return await invoke<string | null>('pick_backup_folder');
+}
+
+export async function pickRestoreFile(): Promise<string | null> {
+  if (!isTauriEnvironment()) return null;
+  return await invoke<string | null>('pick_restore_file');
+}
+
+export async function createBackup(destination?: string | null): Promise<BackupResult> {
+  if (!isTauriEnvironment()) throw new Error('Not running in Tauri environment');
+  return await invoke<BackupResult>('create_backup', { destination: destination ?? null });
+}
+
+export async function getBackupStatus(): Promise<BackupStatus> {
+  if (!isTauriEnvironment()) return { destination: null, last_backup: null };
+  try {
+    return await invoke<BackupStatus>('get_backup_status');
+  } catch {
+    return { destination: null, last_backup: null };
+  }
+}
+
+export async function setBackupDestination(destination: string): Promise<void> {
+  if (!isTauriEnvironment()) return;
+  await invoke<void>('set_backup_destination', { destination });
+}
+
+// ---------------------------------------------------------------------------
+// Local restore (Feature 2B)
+// ---------------------------------------------------------------------------
+
+export interface RestoreInspection {
+  source_path: string;
+  staging_path: string;
+  store_id: string | null;
+  store_name: string | null;
+  backup_timestamp: string | null;
+  user_count: number;
+  product_count: number;
+  transaction_count: number;
+  last_entry_at: string | null;
+  schema_version: string;
+  manifest_checksum_ok: boolean | null;
+  existing_has_data: boolean;
+}
+
+export interface LocalRestoreResult {
+  success: boolean;
+  store_name: string | null;
+  user_count: number;
+  transaction_count: number;
+  recent_transaction_count: number;
+  old_database_kept_at: string | null;
+}
+
+export async function inspectRestoreSource(path: string): Promise<RestoreInspection> {
+  if (!isTauriEnvironment()) throw new Error('Not running in Tauri environment');
+  return await invoke<RestoreInspection>('inspect_restore_source', { path });
+}
+
+export async function runLocalRestore(
+  stagingPath: string,
+  confirmExisting: boolean,
+): Promise<LocalRestoreResult> {
+  if (!isTauriEnvironment()) throw new Error('Not running in Tauri environment');
+  return await invoke<LocalRestoreResult>('run_local_restore', {
+    stagingPath,
+    confirmExisting,
+  });
+}
