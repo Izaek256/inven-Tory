@@ -18,6 +18,8 @@
         "minWidth": 1024,
         "minHeight": 600,
         "resizable": true,
+        "center": true,
+        "maximized": true,
         "fullscreen": false
       }
     ],

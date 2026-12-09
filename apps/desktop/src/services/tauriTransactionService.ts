@@ -512,6 +512,20 @@ export async function getRecentReceipts(
   }
 }
 
+/** Indexed existence check — avoids loading the whole ledger on every save. */
+export async function receiptNumberExists(
+  storeId: string,
+  referenceNumber: string,
+): Promise<boolean> {
+  if (!isTauriEnvironment()) return false;
+  try {
+    return await invoke<boolean>('receipt_number_exists', { storeId, referenceNumber });
+  } catch {
+    // Let the authoritative write path decide if the lookup itself fails.
+    return false;
+  }
+}
+
 export async function getReceiptForEdit(
   storeId: string,
   referenceNumber: string,

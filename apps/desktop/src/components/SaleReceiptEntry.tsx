@@ -828,6 +828,10 @@ export function SaleReceiptEntry({
               disabled={headerLocked || saving || editing}
               inputMode="numeric"
               pattern="[0-9]*"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
               onChange={(e) => {
                 // Receipt numbers are numeric; strip anything else as it is typed
                 // or pasted so an invalid value can never be committed.
@@ -888,6 +892,10 @@ export function SaleReceiptEntry({
             }}
             value={customerName}
             disabled={saving || (headerLocked && !editing)}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
             onChange={(e) => {
               setCustomerName(e.target.value);
               setError(null);
@@ -1026,6 +1034,10 @@ export function SaleReceiptEntry({
                         placeholder={
                           row.committed ? '' : isActiveRow ? 'Scan or type product…' : ''
                         }
+                        autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
                         disabled={!rowEditable || saving}
                         onChange={(e) => {
                           updateRow(row.id, {
@@ -1065,6 +1077,7 @@ export function SaleReceiptEntry({
                         type="number"
                         min={1}
                         value={row.quantity}
+                        autoComplete="off"
                         disabled={!rowEditable || saving}
                         onChange={(e) => {
                           updateRow(row.id, { quantity: e.target.value, committed: false });
@@ -1205,6 +1218,7 @@ export function SaleReceiptEntry({
               onSearchQueryChange(term);
               setHighlightedIndex(-1);
             }}
+            showHistory={false}
             dataTestid="live-search-panel"
           />
         </div>

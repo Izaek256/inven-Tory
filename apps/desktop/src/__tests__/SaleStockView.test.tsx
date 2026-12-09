@@ -204,6 +204,10 @@ describe('SaleStockView — receipt entry flow', (): void => {
     vi.spyOn(tauriProductService, 'getProductsByStore').mockResolvedValue([MOCK_PRODUCT]);
     vi.spyOn(tauriProductService, 'searchProductsFts5').mockResolvedValue([MOCK_PRODUCT]);
     vi.spyOn(tauriTransactionService, 'getLocalTransactions').mockResolvedValue([]);
+    vi.spyOn(tauriTransactionService, 'receiptNumberExists').mockResolvedValue(false);
+    vi.spyOn(tauriTransactionService, 'getStockBalancesForStore').mockResolvedValue(
+      new Map([[MOCK_PRODUCT.id, 6]]),
+    );
     vi.spyOn(tauriTransactionService, 'getRecentReceipts').mockResolvedValue({
       items: [],
       total: 0,
@@ -341,9 +345,7 @@ describe('SaleStockView — receipt entry flow', (): void => {
   });
 
   it('rejects a duplicate receipt number without clearing the field', async (): Promise<void> => {
-    vi.mocked(tauriTransactionService.getLocalTransactions).mockResolvedValue([
-      makeSaleTx({ reference_number: '100045' }),
-    ]);
+    vi.mocked(tauriTransactionService.receiptNumberExists).mockResolvedValue(true);
 
     await renderView();
     const receiptInput = screen.getByTestId('sale-receipt-number');

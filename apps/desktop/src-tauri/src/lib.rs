@@ -3760,6 +3760,26 @@ pub fn apply_restore_background(
         Ok(RecentReceiptsPage { items, total })
     }
 
+    /// Cheap indexed existence check used before saving a new receipt. The old
+    /// path loaded the whole ledger into the UI on every save, which got slower
+    /// as history grew.
+    #[tauri::command(async)]
+    pub fn receipt_number_exists(store_id: String, reference_number: String) -> Result<bool, String> {
+        let conn = get_conn()?;
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM inventory_transactions
+                    WHERE store_id = ?1 AND reference_number = ?2 AND movement_type = 'SALE'
+                    LIMIT 1
+                 )",
+                params![store_id, reference_number.trim()],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Failed to check receipt number: {}", e))?;
+        Ok(exists)
+    }
+
     /// Load every saved line of one receipt for edit mode.
     #[tauri::command(async)]
     pub fn get_receipt_for_edit(
@@ -7507,6 +7527,7 @@ pub fn run() {
             commands::get_local_transactions,
             // Saved sale receipts (Feature 1)
             commands::get_recent_receipts,
+            commands::receipt_number_exists,
             commands::get_receipt_for_edit,
             commands::finalize_receipt_edit,
             commands::create_transfer,

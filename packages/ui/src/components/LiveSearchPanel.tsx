@@ -58,6 +58,8 @@ export interface LiveSearchPanelProps {
   searchHistory?: string[];
   onSearchHistoryClear?: () => void;
   onHistorySelect?: (term: string) => void;
+  /** Set false to hide the persistent recent-searches list. */
+  showHistory?: boolean;
 }
 
 export function LiveSearchPanel({
@@ -74,6 +76,7 @@ export function LiveSearchPanel({
   searchHistory = [],
   onSearchHistoryClear,
   onHistorySelect,
+  showHistory = true,
 }: LiveSearchPanelProps): React.ReactElement {
   const [localHighlightedIndex, setLocalHighlightedIndex] = React.useState(highlightedIndex);
   const [localHistory, setLocalHistory] = React.useState<string[]>(() => loadSearchHistory());
@@ -199,7 +202,7 @@ export function LiveSearchPanel({
         </div>
       )}
 
-      {!isLoading && history.length > 0 && !showResults && (
+      {!isLoading && showHistory && history.length > 0 && !showResults && (
         <div className="it-search-history">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span>Recent Searches</span>

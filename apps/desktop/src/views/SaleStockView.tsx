@@ -3,10 +3,10 @@ import { ArrowUpCircle, Check, History } from 'lucide-react';
 import { searchProductsFts5, getProductsByStore } from '../services/tauriProductService';
 import {
   sellStock,
-  getStockBalance,
-  getLocalTransactions,
+  getStockBalancesForStore,
   getRecentReceipts,
   getReceiptForEdit,
+  receiptNumberExists,
   updateTransaction,
   deleteTransaction,
   finalizeReceiptEdit,
@@ -251,16 +251,10 @@ export const SaleStockView: React.FC = () => {
 
   const handleValidateReceipt = useCallback(
     async (receiptNumber: string): Promise<string | null> => {
+      if (!activeStoreId) return null;
       try {
-        const transactions = await getLocalTransactions();
-        const key = receiptNumber.trim().toLowerCase();
-        const duplicate = transactions.find(
-          (tx) =>
-            tx.store_id === activeStoreId &&
-            tx.movement_type === 'SALE' &&
-            (tx.reference_number ?? '').trim().toLowerCase() === key,
-        );
-        return duplicate
+        const exists = await receiptNumberExists(activeStoreId, receiptNumber.trim());
+        return exists
           ? `Receipt No. "${receiptNumber.trim()}" already exists in this store.`
           : null;
       } catch {
@@ -287,22 +281,22 @@ export const SaleStockView: React.FC = () => {
 
       // Pre-flight the same strict-mode negative-stock rule sell_stock applies,
       // aggregated per product, so one bad row cannot leave a half-saved receipt.
+      // One bulk read instead of one IPC round-trip per product.
       const totals = new Map<string, number>();
       for (const item of items) {
         totals.set(item.productId, (totals.get(item.productId) ?? 0) + item.quantity);
       }
-      for (const [productId, quantity] of totals) {
-        try {
-          const balance = await getStockBalance(activeStoreId, productId);
-          if (quantity > balance.quantity) {
+      const balances = await getStockBalancesForStore(activeStoreId);
+      if (balances.size > 0) {
+        for (const [productId, quantity] of totals) {
+          const available = balances.get(productId) ?? 0;
+          if (quantity > available) {
             const name = items.find((i) => i.productId === productId)?.productName ?? productId;
             return {
               ok: false,
-              error: `Insufficient stock for ${name}. Available quantity: ${balance.quantity}. Cannot sell ${quantity} units.`,
+              error: `Insufficient stock for ${name}. Available quantity: ${available}. Cannot sell ${quantity} units.`,
             };
           }
-        } catch {
-          // Let sellStock be the authoritative check if the read fails.
         }
       }
 
@@ -462,17 +456,20 @@ export const SaleStockView: React.FC = () => {
       for (const line of original) {
         before.set(line.product_id, (before.get(line.product_id) ?? 0) + line.quantity);
       }
+      let balances: Map<string, number> | null = null;
       for (const [productId, quantity] of desired) {
         const extra = quantity - (before.get(productId) ?? 0);
         if (extra <= 0) continue;
         try {
-          const balance = await getStockBalance(activeStoreId, productId);
-          if (extra > balance.quantity) {
+          balances ??= await getStockBalancesForStore(activeStoreId);
+          if (balances.size === 0) break;
+          const available = balances.get(productId) ?? 0;
+          if (extra > available) {
             const name =
               payload.items.find((item) => item.productId === productId)?.productName ?? productId;
             return {
               ok: false,
-              error: `Insufficient stock for ${name}. Available quantity: ${balance.quantity}. Cannot sell ${extra} more units.`,
+              error: `Insufficient stock for ${name}. Available quantity: ${available}. Cannot sell ${extra} more units.`,
             };
           }
         } catch {

@@ -166,6 +166,8 @@ export const RecentReceiptsSidebar: React.FC<RecentReceiptsSidebarProps> = ({
             placeholder="Search receipt or customer…"
             aria-label="Search recent receipts"
             data-testid="recent-receipts-search"
+            autoComplete="off"
+            spellCheck={false}
             style={{
               width: '100%',
               height: '32px',
