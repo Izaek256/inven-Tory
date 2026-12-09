@@ -52,9 +52,10 @@ export interface SaleReceiptEntryProps {
   onCloseEdit?: (saved?: boolean) => void;
   /** Load edit mode for a duplicate receipt number. */
   onOpenDuplicate?: (receiptNumber: string) => void;
-  /** Replace the ALL PRODUCTS panel with the receipt sidebar. */
-  hideProductsPanel?: boolean;
-  rightPanel?: React.ReactNode;
+  /** Recent receipts panel; rendered as an extra column on wide layouts. */
+  receiptsPanel?: React.ReactNode;
+  receiptsOpen?: boolean;
+  receiptsWide?: boolean;
 }
 
 let rowSeq = 0;
@@ -158,8 +159,9 @@ export function SaleReceiptEntry({
   editMode,
   onCloseEdit,
   onOpenDuplicate,
-  hideProductsPanel,
-  rightPanel,
+  receiptsPanel,
+  receiptsOpen = false,
+  receiptsWide = true,
 }: SaleReceiptEntryProps): React.ReactElement {
   const [initialRows] = useState<SaleRow[]>(() => {
     if (!editMode) return [createRow()];
@@ -815,32 +817,52 @@ export function SaleReceiptEntry({
           >
             Receipt No. *
           </label>
-          <input
-            id="sale-receipt-number"
-            data-testid="sale-receipt-number"
-            ref={(el) => {
-              refs.current['header-receipt'] = el;
-            }}
-            value={receiptNumber}
-            disabled={headerLocked || saving || editing}
-            inputMode="numeric"
-            pattern="[0-9]*"
-            onChange={(e) => {
-              // Receipt numbers are numeric; strip anything else as it is typed
-              // or pasted so an invalid value can never be committed.
-              setReceiptNumber(e.target.value.replace(/\D/g, ''));
-              setError(null);
-              setDuplicateReceipt(null);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                void handleReceiptEnter();
-              }
-            }}
-            placeholder="Enter receipt number"
-            style={headerInputStyle(!headerLocked && !editing)}
-          />
+          <div style={{ position: 'relative' }}>
+            <input
+              id="sale-receipt-number"
+              data-testid="sale-receipt-number"
+              ref={(el) => {
+                refs.current['header-receipt'] = el;
+              }}
+              value={receiptNumber}
+              disabled={headerLocked || saving || editing}
+              inputMode="numeric"
+              pattern="[0-9]*"
+              onChange={(e) => {
+                // Receipt numbers are numeric; strip anything else as it is typed
+                // or pasted so an invalid value can never be committed.
+                setReceiptNumber(e.target.value.replace(/\D/g, ''));
+                setError(null);
+                setDuplicateReceipt(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleReceiptEnter();
+                }
+              }}
+              placeholder="Enter receipt number"
+              style={{
+                ...headerInputStyle(!headerLocked && !editing),
+                paddingRight: editing ? '30px' : undefined,
+                cursor: editing ? 'default' : undefined,
+              }}
+            />
+            {editing && (
+              <Lock
+                size={12}
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  right: '10px',
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  color: 'var(--it-text-secondary)',
+                  pointerEvents: 'none',
+                }}
+              />
+            )}
+          </div>
         </div>
 
         <div style={{ flex: '1 1 260px', minWidth: '200px' }}>
@@ -944,7 +966,7 @@ export function SaleReceiptEntry({
         style={{ display: 'flex', gap: '24px', flex: '1 1 auto', minHeight: 0, overflow: 'hidden' }}
       >
         {/* Left: item rows + hints + footer */}
-        <div style={{ flex: '1 1 58%', minWidth: '320px', minHeight: 0, overflowY: 'auto' }}>
+        <div style={{ flex: '1 1 auto', minWidth: '520px', minHeight: 0, overflowY: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
             <thead>
               <tr
@@ -962,6 +984,7 @@ export function SaleReceiptEntry({
                 >
                   Qty
                 </th>
+                <th style={{ width: '52px' }} />
                 <th style={{ width: '64px' }} />
               </tr>
             </thead>
@@ -991,26 +1014,7 @@ export function SaleReceiptEntry({
                         fontFamily: 'var(--it-font-mono)',
                       }}
                     >
-                      {row.isNew && editing ? (
-                        <span
-                          data-testid={`row-new-${rowIndex}`}
-                          style={{
-                            display: 'inline-block',
-                            fontSize: '9px',
-                            fontWeight: 700,
-                            letterSpacing: '0.04em',
-                            padding: '1px 4px',
-                            borderRadius: 'var(--it-r-sm)',
-                            border: '1px solid var(--amber)',
-                            color: 'var(--amber-ink)',
-                            backgroundColor: 'var(--amber-tint)',
-                          }}
-                        >
-                          NEW
-                        </span>
-                      ) : (
-                        rowIndex + 1
-                      )}
+                      {rowIndex + 1}
                     </td>
                     <td style={{ padding: '3px 4px' }}>
                       <input
@@ -1085,6 +1089,34 @@ export function SaleReceiptEntry({
                         }}
                       />
                     </td>
+                    <td
+                      style={{
+                        padding: '3px 4px',
+                        textAlign: 'center',
+                        fontSize: '11px',
+                        color: 'var(--it-text-secondary)',
+                        fontFamily: 'var(--it-font-mono)',
+                      }}
+                    >
+                      {row.isNew && editing ? (
+                        <span
+                          data-testid={`row-new-${rowIndex}`}
+                          style={{
+                            display: 'inline-block',
+                            fontSize: '9px',
+                            fontWeight: 700,
+                            letterSpacing: '0.04em',
+                            padding: '1px 4px',
+                            borderRadius: 'var(--it-r-sm)',
+                            border: '1px solid var(--amber)',
+                            color: 'var(--amber-ink)',
+                            backgroundColor: 'var(--amber-tint)',
+                          }}
+                        >
+                          NEW
+                        </span>
+                      ) : null}
+                    </td>
                     <td style={{ padding: '3px 4px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                       {row.committed && (
                         <span
@@ -1151,34 +1183,48 @@ export function SaleReceiptEntry({
           )}
         </div>
 
-        {/* Right: ALL PRODUCTS panel, or the Recent receipts sidebar */}
+        {/* ALL PRODUCTS panel — always visible; live filtering drives row entry. */}
         <div
           style={{
-            flex: hideProductsPanel ? '0 0 34%' : '0 0 38%',
-            maxWidth: hideProductsPanel ? '420px' : '380px',
+            flex: '0 0 320px',
+            width: '320px',
+            maxWidth: '320px',
             minHeight: 0,
-            alignSelf: hideProductsPanel ? 'stretch' : 'flex-start',
+            alignSelf: 'flex-start',
             display: 'flex',
           }}
         >
-          {hideProductsPanel ? (
-            (rightPanel ?? null)
-          ) : (
-            <LiveSearchPanel
-              query={searchQuery}
-              results={suggestions}
-              allItems={allItems}
-              onSelect={handlePanelSelect}
-              highlightedIndex={highlightedIndex}
-              onHighlightedIndexChange={setHighlightedIndex}
-              onHistorySelect={(term) => {
-                onSearchQueryChange(term);
-                setHighlightedIndex(-1);
-              }}
-              dataTestid="live-search-panel"
-            />
-          )}
+          <LiveSearchPanel
+            query={searchQuery}
+            results={suggestions}
+            allItems={allItems}
+            onSelect={handlePanelSelect}
+            highlightedIndex={highlightedIndex}
+            onHighlightedIndexChange={setHighlightedIndex}
+            onHistorySelect={(term) => {
+              onSearchQueryChange(term);
+              setHighlightedIndex(-1);
+            }}
+            dataTestid="live-search-panel"
+          />
         </div>
+
+        {/* Recent receipts — an additional column on wide layouts. */}
+        {receiptsOpen && receiptsWide && (
+          <div
+            data-testid="recent-receipts-column"
+            style={{
+              flex: '0 0 320px',
+              width: '320px',
+              maxWidth: '320px',
+              minHeight: 0,
+              alignSelf: 'flex-start',
+              display: 'flex',
+            }}
+          >
+            {receiptsPanel}
+          </div>
+        )}
       </div>
     </div>
   );

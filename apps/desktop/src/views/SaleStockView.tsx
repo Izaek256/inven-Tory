@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { ArrowUpCircle, Check, History, Package } from 'lucide-react';
+import { ArrowUpCircle, Check, History } from 'lucide-react';
 import { searchProductsFts5, getProductsByStore } from '../services/tauriProductService';
 import {
   sellStock,
@@ -33,6 +33,8 @@ const SIDEBAR_STORAGE_KEY = 'inven_tory_sale_receipts_sidebar_open';
 
 export const SaleStockView: React.FC = () => {
   const { activeStoreId } = useActiveStore();
+  const viewRef = useRef<HTMLDivElement>(null);
+  const [contentWidth, setContentWidth] = useState(0);
 
   // Recent receipts sidebar (DB-backed)
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
@@ -345,6 +347,24 @@ export const SaleStockView: React.FC = () => {
     }
   }, [sidebarOpen]);
 
+  // The receipts panel is a column only when the content area can hold it
+  // (table >= 520px + two 320px panels + gutters). Otherwise it overlays.
+  useEffect(() => {
+    const el = viewRef.current;
+    if (!el) return;
+    const update = (): void => setContentWidth(el.clientWidth);
+    update();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', update);
+      return () => window.removeEventListener('resize', update);
+    }
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const receiptsWide = contentWidth >= 1280;
+
   useEffect(() => {
     if (!activeStoreId) {
       setRecentReceipts([]);
@@ -396,7 +416,8 @@ export const SaleStockView: React.FC = () => {
         const loaded = await getReceiptForEdit(activeStoreId, receiptNumber);
         setEditReceipt(loaded);
         setReceiptNotice(null);
-        setSidebarOpen(true);
+        // Wide: keep the column visible. Narrow: selecting closes the drawer.
+        setSidebarOpen(receiptsWide);
       } catch (err) {
         setReceiptNotice(
           `Could not open receipt ${receiptNumber}: ${
@@ -405,7 +426,7 @@ export const SaleStockView: React.FC = () => {
         );
       }
     },
-    [activeStoreId, editReceipt],
+    [activeStoreId, editReceipt, receiptsWide],
   );
 
   const handleCloseEdit = useCallback(
@@ -534,9 +555,16 @@ export const SaleStockView: React.FC = () => {
 
   return (
     <div
+      ref={viewRef}
       className="sale-stock-view"
       data-testid="sale-stock-view"
-      style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 }}
+      style={{
+        position: 'relative',
+        display: 'flex',
+        flexDirection: 'column',
+        flex: '1 1 auto',
+        minHeight: 0,
+      }}
     >
       {/* Header */}
       <div
@@ -562,6 +590,7 @@ export const SaleStockView: React.FC = () => {
           onClick={() => setSidebarOpen((open) => !open)}
           data-testid="toggle-recent-receipts"
           aria-pressed={sidebarOpen}
+          aria-label={sidebarOpen ? 'Hide recent receipts' : 'Show recent receipts'}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -578,11 +607,11 @@ export const SaleStockView: React.FC = () => {
           }}
         >
           <History size={14} aria-hidden="true" />
-          {sidebarOpen ? <Package size={14} aria-hidden="true" /> : null}
-          {sidebarOpen ? 'Show products' : 'Recent receipts'}
+          <span>Recent receipts</span>
           <span
             style={{
               fontFamily: 'var(--it-font-mono)',
+              fontVariantNumeric: 'tabular-nums',
               fontSize: '11px',
               padding: '1px 6px',
               borderRadius: '999px',
@@ -636,8 +665,9 @@ export const SaleStockView: React.FC = () => {
             editMode={editReceipt}
             onCloseEdit={handleCloseEdit}
             onOpenDuplicate={(receiptNumber) => void handleOpenReceipt(receiptNumber)}
-            hideProductsPanel={sidebarOpen}
-            rightPanel={
+            receiptsOpen={sidebarOpen}
+            receiptsWide={receiptsWide}
+            receiptsPanel={
               <RecentReceiptsSidebar
                 receipts={recentReceipts}
                 total={recentTotal}
@@ -652,6 +682,40 @@ export const SaleStockView: React.FC = () => {
               />
             }
           />
+
+          {sidebarOpen && !receiptsWide && (
+            <div
+              data-testid="recent-receipts-drawer"
+              style={{
+                position: 'absolute',
+                top: 0,
+                right: 0,
+                bottom: 0,
+                width: 'min(360px, 92%)',
+                zIndex: 30,
+                display: 'flex',
+                flexDirection: 'column',
+                padding: '12px',
+                backgroundColor: 'var(--it-card)',
+                borderLeft: '1px solid var(--it-border)',
+                boxShadow: 'var(--it-shadow-lg)',
+              }}
+            >
+              <RecentReceiptsSidebar
+                receipts={recentReceipts}
+                total={recentTotal}
+                search={recentSearch}
+                loading={recentLoading}
+                hasMore={recentReceipts.length < recentTotal}
+                loadingMore={recentLoadingMore}
+                activeReference={editReceipt?.reference_number ?? null}
+                onSearchChange={setRecentSearch}
+                onSelect={(receiptNumber) => void handleOpenReceipt(receiptNumber)}
+                onLoadMore={() => void loadMoreReceipts()}
+                onClose={() => setSidebarOpen(false)}
+              />
+            </div>
+          )}
 
           <SaleShortcutHints />
         </>

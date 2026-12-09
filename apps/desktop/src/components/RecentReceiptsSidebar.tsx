@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Loader2, Receipt, Search } from 'lucide-react';
+import { Loader2, Receipt, Search, X } from 'lucide-react';
 import type { RecentReceipt } from '../services/tauriTransactionService';
 
 export interface RecentReceiptsSidebarProps {
@@ -13,6 +13,8 @@ export interface RecentReceiptsSidebarProps {
   onSearchChange: (value: string) => void;
   onSelect: (receiptNumber: string) => void;
   onLoadMore: () => void;
+  /** Renders a close button (used by the narrow-window drawer). */
+  onClose?: () => void;
 }
 
 /** Local calendar day label for the receipt group headers. */
@@ -39,8 +41,8 @@ function formatTime(iso: string): string {
 }
 
 /**
- * Right-column replacement for the ALL PRODUCTS panel. Reads saved receipts
- * from SQLite, grouped by receipt number and day, newest first.
+ * Saved sale receipts, grouped by day. Matches the ALL PRODUCTS panel's width,
+ * height, border, radius and shadow so the two read as sibling panels.
  */
 export const RecentReceiptsSidebar: React.FC<RecentReceiptsSidebarProps> = ({
   receipts,
@@ -53,6 +55,7 @@ export const RecentReceiptsSidebar: React.FC<RecentReceiptsSidebarProps> = ({
   onSearchChange,
   onSelect,
   onLoadMore,
+  onClose,
 }) => {
   const groups = useMemo(() => {
     const result: Array<{ label: string; items: RecentReceipt[] }> = [];
@@ -71,52 +74,78 @@ export const RecentReceiptsSidebar: React.FC<RecentReceiptsSidebarProps> = ({
       style={{
         display: 'flex',
         flexDirection: 'column',
+        width: '100%',
+        maxHeight: '400px',
         minHeight: 0,
-        height: '100%',
         border: '1px solid var(--it-border)',
         borderRadius: 'var(--it-r-md)',
         backgroundColor: 'var(--it-card)',
+        boxShadow: 'var(--it-shadow-md)',
         overflow: 'hidden',
       }}
     >
       <div
         style={{
-          padding: '10px 12px',
+          flex: '0 0 auto',
+          padding: '12px 14px',
           borderBottom: '1px solid var(--it-border)',
-          backgroundColor: 'var(--it-surface)',
         }}
       >
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
-            justifyContent: 'space-between',
-            marginBottom: '8px',
+            gap: '8px',
+            marginBottom: '10px',
           }}
         >
+          <Receipt size={14} aria-hidden="true" style={{ flexShrink: 0 }} />
           <span
             style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
               fontSize: '11px',
               fontWeight: 600,
               textTransform: 'uppercase',
               letterSpacing: 'var(--it-tracking-label)',
               color: 'var(--it-text-secondary)',
+              whiteSpace: 'nowrap',
             }}
           >
-            <Receipt size={13} aria-hidden="true" /> Recent receipts
+            Recent receipts
           </span>
           <span
             style={{
               fontFamily: 'var(--it-font-mono)',
+              fontVariantNumeric: 'tabular-nums',
               fontSize: '11px',
               color: 'var(--it-text-secondary)',
             }}
           >
             {total}
           </span>
+          <div style={{ flex: 1 }} />
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close recent receipts"
+              data-testid="recent-receipts-close"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: '24px',
+                height: '24px',
+                padding: 0,
+                border: 'none',
+                background: 'none',
+                color: 'var(--it-text-secondary)',
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            >
+              <X size={15} aria-hidden="true" />
+            </button>
+          )}
         </div>
         <div style={{ position: 'relative' }}>
           <Search
@@ -124,10 +153,11 @@ export const RecentReceiptsSidebar: React.FC<RecentReceiptsSidebarProps> = ({
             aria-hidden="true"
             style={{
               position: 'absolute',
-              left: 8,
+              left: 9,
               top: '50%',
               transform: 'translateY(-50%)',
               color: 'var(--it-text-secondary)',
+              pointerEvents: 'none',
             }}
           />
           <input
@@ -138,8 +168,9 @@ export const RecentReceiptsSidebar: React.FC<RecentReceiptsSidebarProps> = ({
             data-testid="recent-receipts-search"
             style={{
               width: '100%',
+              height: '32px',
               boxSizing: 'border-box',
-              padding: '6px 8px 6px 26px',
+              padding: '0 8px 0 28px',
               fontSize: '12px',
               border: '1px solid var(--it-border)',
               borderRadius: 'var(--it-r-sm)',
@@ -151,14 +182,21 @@ export const RecentReceiptsSidebar: React.FC<RecentReceiptsSidebarProps> = ({
         </div>
       </div>
 
-      <div style={{ flex: '1 1 auto', overflowY: 'auto', minHeight: 0 }}>
+      <div
+        style={{
+          flex: '1 1 auto',
+          overflowY: 'auto',
+          minHeight: 0,
+          scrollbarGutter: 'stable',
+        }}
+      >
         {loading && receipts.length === 0 ? (
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
               gap: '8px',
-              padding: '16px',
+              padding: '16px 14px',
               fontSize: '12px',
               color: 'var(--it-text-secondary)',
             }}
@@ -167,14 +205,15 @@ export const RecentReceiptsSidebar: React.FC<RecentReceiptsSidebarProps> = ({
           </div>
         ) : receipts.length === 0 ? (
           <div
+            data-testid="recent-receipts-empty"
             style={{
-              padding: '24px 16px',
+              padding: '24px 14px',
               textAlign: 'center',
               fontSize: '12px',
               color: 'var(--it-text-secondary)',
             }}
           >
-            {search.trim() ? 'No receipts match that search.' : 'No saved receipts yet.'}
+            {search.trim() ? 'No receipts match' : 'No saved receipts yet'}
           </div>
         ) : (
           groups.map((group) => (
@@ -183,7 +222,8 @@ export const RecentReceiptsSidebar: React.FC<RecentReceiptsSidebarProps> = ({
                 style={{
                   position: 'sticky',
                   top: 0,
-                  padding: '5px 12px',
+                  zIndex: 1,
+                  padding: '6px 14px',
                   fontSize: '10px',
                   fontWeight: 600,
                   textTransform: 'uppercase',
@@ -204,10 +244,12 @@ export const RecentReceiptsSidebar: React.FC<RecentReceiptsSidebarProps> = ({
                     onClick={() => onSelect(receipt.reference_number)}
                     data-testid={`recent-receipt-${receipt.reference_number}`}
                     style={{
-                      display: 'block',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '4px',
                       width: '100%',
                       textAlign: 'left',
-                      padding: '8px 12px',
+                      padding: '10px 14px',
                       border: 'none',
                       borderBottom: '1px solid var(--it-border)',
                       borderLeft: active ? '3px solid var(--amber)' : '3px solid transparent',
@@ -216,12 +258,12 @@ export const RecentReceiptsSidebar: React.FC<RecentReceiptsSidebarProps> = ({
                       cursor: 'pointer',
                     }}
                   >
-                    <div
+                    <span
                       style={{
                         display: 'flex',
                         alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '8px',
+                        gap: '6px',
+                        width: '100%',
                       }}
                     >
                       <span
@@ -229,64 +271,74 @@ export const RecentReceiptsSidebar: React.FC<RecentReceiptsSidebarProps> = ({
                           fontFamily: 'var(--it-font-mono)',
                           fontSize: '12px',
                           fontWeight: 600,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '6px',
                         }}
                       >
                         #{receipt.reference_number}
-                        {receipt.edited && (
-                          <span
-                            title="This receipt has been edited"
-                            style={{
-                              fontSize: '9px',
-                              fontWeight: 700,
-                              textTransform: 'uppercase',
-                              letterSpacing: '0.04em',
-                              padding: '1px 4px',
-                              borderRadius: 'var(--it-r-sm)',
-                              border: '1px solid var(--amber)',
-                              color: 'var(--amber-ink)',
-                              backgroundColor: 'var(--amber-tint)',
-                            }}
-                          >
-                            edited
-                          </span>
-                        )}
                       </span>
+                      {receipt.edited && (
+                        <span
+                          title="This receipt has been edited"
+                          style={{
+                            fontSize: '9px',
+                            fontWeight: 700,
+                            textTransform: 'uppercase',
+                            letterSpacing: '0.04em',
+                            padding: '1px 4px',
+                            borderRadius: 'var(--it-r-sm)',
+                            border: '1px solid var(--amber)',
+                            color: 'var(--amber-ink)',
+                            backgroundColor: 'var(--amber-tint)',
+                          }}
+                        >
+                          edited
+                        </span>
+                      )}
+                      <span style={{ flex: 1 }} />
                       <span
                         style={{
                           fontFamily: 'var(--it-font-mono)',
+                          fontVariantNumeric: 'tabular-nums',
                           fontSize: '10px',
                           color: 'var(--it-text-secondary)',
+                          flexShrink: 0,
                         }}
                       >
                         {formatTime(receipt.first_saved_at)}
                       </span>
-                    </div>
-                    <div
+                    </span>
+                    <span
                       style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        width: '100%',
                         fontSize: '12px',
                         color: 'var(--it-text-secondary)',
-                        marginTop: '2px',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
                       }}
                     >
-                      {receipt.customer_name?.trim() || 'No name'}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: '11px',
-                        color: 'var(--it-text-secondary)',
-                        marginTop: '2px',
-                        fontFamily: 'var(--it-font-mono)',
-                      }}
-                    >
-                      {receipt.item_count} item{receipt.item_count === 1 ? '' : 's'} ·{' '}
-                      {receipt.total_units} unit{receipt.total_units === 1 ? '' : 's'}
-                    </div>
+                      <span
+                        style={{
+                          flex: '1 1 auto',
+                          minWidth: 0,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {receipt.customer_name?.trim() || 'No name'}
+                      </span>
+                      <span
+                        style={{
+                          flexShrink: 0,
+                          fontFamily: 'var(--it-font-mono)',
+                          fontVariantNumeric: 'tabular-nums',
+                          fontSize: '11px',
+                        }}
+                      >
+                        {receipt.item_count} item{receipt.item_count === 1 ? '' : 's'} ·{' '}
+                        {receipt.total_units} unit{receipt.total_units === 1 ? '' : 's'}
+                      </span>
+                    </span>
                   </button>
                 );
               })}
