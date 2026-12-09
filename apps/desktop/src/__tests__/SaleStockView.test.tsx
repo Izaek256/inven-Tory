@@ -192,6 +192,7 @@ async function saveFromBlankRow(rowIndex: number = 1): Promise<void> {
 describe('SaleStockView — receipt entry flow', (): void => {
   beforeEach((): void => {
     vi.restoreAllMocks();
+    localStorage.clear();
     Object.defineProperty(window, '__TAURI_INTERNALS__', {
       value: {},
       writable: true,
@@ -203,6 +204,14 @@ describe('SaleStockView — receipt entry flow', (): void => {
     vi.spyOn(tauriProductService, 'getProductsByStore').mockResolvedValue([MOCK_PRODUCT]);
     vi.spyOn(tauriProductService, 'searchProductsFts5').mockResolvedValue([MOCK_PRODUCT]);
     vi.spyOn(tauriTransactionService, 'getLocalTransactions').mockResolvedValue([]);
+    vi.spyOn(tauriTransactionService, 'receiptNumberExists').mockResolvedValue(false);
+    vi.spyOn(tauriTransactionService, 'getStockBalancesForStore').mockResolvedValue(
+      new Map([[MOCK_PRODUCT.id, 6]]),
+    );
+    vi.spyOn(tauriTransactionService, 'getRecentReceipts').mockResolvedValue({
+      items: [],
+      total: 0,
+    });
     vi.spyOn(tauriTransactionService, 'sellStock').mockResolvedValue(makeSaleTx());
     vi.spyOn(tauriTransactionService, 'getStockBalance').mockResolvedValue({
       id: 'SB-STORE-A-PROD-001-AVAILABLE',
@@ -267,6 +276,47 @@ describe('SaleStockView — receipt entry flow', (): void => {
     );
   });
 
+  it('keeps the products panel filtering and selecting while receipts are open', async (): Promise<void> => {
+    await renderView();
+    await enterHeader();
+
+    const assertPanelWorks = async (rowIndex: number): Promise<void> => {
+      expect(screen.getByTestId('live-search-panel')).toBeInTheDocument();
+      const productCell = screen.getByTestId(`cell-${rowIndex}-product`);
+      fireEvent.focus(productCell);
+      fireEvent.change(productCell, { target: { value: 'Hisensezzz' } });
+      fireEvent.change(productCell, { target: { value: 'Hisense' } });
+
+      await waitFor(() => {
+        expect(screen.getByTestId(`search-result-${MOCK_PRODUCT.id}`)).toBeInTheDocument();
+      });
+
+      act(() => {
+        fireEvent.click(screen.getByTestId(`search-result-${MOCK_PRODUCT.id}`));
+      });
+      await waitFor(() => {
+        expect(document.activeElement).toBe(screen.getByTestId(`cell-${rowIndex}-quantity`));
+      });
+      expect(productCell).toHaveValue(MOCK_PRODUCT.name);
+
+      const qtyCell = screen.getByTestId(`cell-${rowIndex}-quantity`);
+      fireEvent.change(qtyCell, { target: { value: '1' } });
+      await act(async () => {
+        fireEvent.keyDown(qtyCell, { key: 'Enter', code: 'Enter' });
+      });
+    };
+
+    // Sidebar closed.
+    await assertPanelWorks(0);
+
+    // Sidebar open — the products panel must still be present and functional.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('toggle-recent-receipts'));
+    });
+    expect(screen.getByTestId('live-search-panel')).toBeInTheDocument();
+    await assertPanelWorks(1);
+  });
+
   // ─── Header validation ────────────────────────────────────────────────────
 
   it('requires a receipt number before entering rows', async (): Promise<void> => {
@@ -295,9 +345,7 @@ describe('SaleStockView — receipt entry flow', (): void => {
   });
 
   it('rejects a duplicate receipt number without clearing the field', async (): Promise<void> => {
-    vi.mocked(tauriTransactionService.getLocalTransactions).mockResolvedValue([
-      makeSaleTx({ reference_number: '100045' }),
-    ]);
+    vi.mocked(tauriTransactionService.receiptNumberExists).mockResolvedValue(true);
 
     await renderView();
     const receiptInput = screen.getByTestId('sale-receipt-number');

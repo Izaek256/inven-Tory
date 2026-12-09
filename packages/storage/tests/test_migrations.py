@@ -328,7 +328,7 @@ def test_local_schema_covers_desktop_runtime_objects(tmp_path):
 
         # The chain is fully applied and recorded.
         version = connection.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-        assert version == "0009_add_customer_name"
+        assert version == "0010_add_receipt_edited_at"
 
 
 def test_existing_database_upgrades_forward_without_data_loss(tmp_path):
@@ -395,7 +395,7 @@ def test_existing_database_upgrades_forward_without_data_loss(tmp_path):
             )
 
             version = connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar()
-            assert version == "0009_add_customer_name"
+            assert version == "0010_add_receipt_edited_at"
     finally:
         engine.dispose()
 

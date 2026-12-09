@@ -456,3 +456,97 @@ export async function deleteTransaction(transactionId: string): Promise<void> {
 
   throw new Error('[TransactionService] deleteTransaction() requires the desktop app runtime.');
 }
+
+// ---------------------------------------------------------------------------
+// Saved sale receipts (Recent receipts sidebar + edit mode)
+// ---------------------------------------------------------------------------
+
+export interface RecentReceipt {
+  reference_number: string;
+  customer_name: string | null;
+  first_saved_at: string;
+  last_saved_at: string;
+  item_count: number;
+  total_units: number;
+  edited: boolean;
+}
+
+export interface RecentReceiptsPage {
+  items: RecentReceipt[];
+  total: number;
+}
+
+export interface ReceiptLine {
+  transaction_id: string;
+  product_id: string;
+  product_name: string;
+  quantity: number;
+  occurred_at: string;
+}
+
+export interface ReceiptForEdit {
+  reference_number: string;
+  customer_name: string | null;
+  first_saved_at: string;
+  lines: ReceiptLine[];
+}
+
+export async function getRecentReceipts(
+  storeId: string,
+  search: string,
+  limit = 200,
+  offset = 0,
+): Promise<RecentReceiptsPage> {
+  if (!isTauriEnvironment()) return { items: [], total: 0 };
+  try {
+    return await invoke<RecentReceiptsPage>('get_recent_receipts', {
+      storeId,
+      search,
+      limit,
+      offset,
+    });
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error('[TransactionService] Error invoking get_recent_receipts:', err);
+    return { items: [], total: 0 };
+  }
+}
+
+/** Indexed existence check — avoids loading the whole ledger on every save. */
+export async function receiptNumberExists(
+  storeId: string,
+  referenceNumber: string,
+): Promise<boolean> {
+  if (!isTauriEnvironment()) return false;
+  try {
+    return await invoke<boolean>('receipt_number_exists', { storeId, referenceNumber });
+  } catch {
+    // Let the authoritative write path decide if the lookup itself fails.
+    return false;
+  }
+}
+
+export async function getReceiptForEdit(
+  storeId: string,
+  referenceNumber: string,
+): Promise<ReceiptForEdit> {
+  if (!isTauriEnvironment()) {
+    throw new Error('[TransactionService] getReceiptForEdit() requires the desktop app runtime.');
+  }
+  return await invoke<ReceiptForEdit>('get_receipt_for_edit', { storeId, referenceNumber });
+}
+
+/**
+ * Stamp edited_at and apply the receipt's customer name after the per-row
+ * inserts/updates/deletes have run through the Day Books commands.
+ */
+export async function finalizeReceiptEdit(
+  storeId: string,
+  referenceNumber: string,
+  customerName: string | null,
+): Promise<void> {
+  if (!isTauriEnvironment()) {
+    throw new Error('[TransactionService] finalizeReceiptEdit() requires the desktop app runtime.');
+  }
+  await invoke<void>('finalize_receipt_edit', { storeId, referenceNumber, customerName });
+}
