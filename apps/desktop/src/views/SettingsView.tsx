@@ -51,11 +51,26 @@ import {
   type BackupStatus,
 } from '../services/tauriDataService';
 import { useUpdater } from '../context/UpdaterContext';
+import { COPYRIGHT } from '../constants/legal';
+import { latestReleases } from '../utils/changelog';
+import changelogRaw from '../../../../CHANGELOG.md?raw';
+import { ServerSection } from './settings/ServerSection';
 
 interface SettingsViewProps {
   currentUser?: AuthSession | null;
   onLogout?: () => void;
 }
+
+type SettingsSection = 'general' | 'stores' | 'sync' | 'backup' | 'danger' | 'about';
+
+const SECTION_LABELS: Array<{ id: SettingsSection; label: string; adminOnly?: boolean }> = [
+  { id: 'general', label: 'General' },
+  { id: 'stores', label: 'Stores' },
+  { id: 'sync', label: 'Sync & server' },
+  { id: 'backup', label: 'Backup & restore' },
+  { id: 'danger', label: 'Danger zone', adminOnly: true },
+  { id: 'about', label: 'About' },
+];
 
 function initials(name?: string | null, username?: string | null): string {
   const src = (name || username || '??').trim();
@@ -106,6 +121,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ currentUser, onLogou
 
   const { theme, toggleTheme } = useTheme();
   const isDark = theme === 'dark';
+  const [section, setSection] = useState<SettingsSection>('general');
+  const sectionRefs = React.useRef<Partial<Record<SettingsSection, HTMLButtonElement | null>>>({});
+  const releaseNotes = latestReleases(changelogRaw, 3);
 
   const fetchStores = useCallback(async () => {
     setStoresLoading(true);
@@ -425,513 +443,686 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ currentUser, onLogou
         </div>
       </div>
 
-      {/* ── Top row — artifact grid-2 equal: user card + theme toggle ── */}
-      <div className="grid-2 equal">
-        <div
-          className="sheet"
+      <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
+        <nav
+          aria-label="Settings sections"
+          data-testid="settings-sections"
           style={{
+            flex: '0 0 190px',
+            width: 190,
+            border: '1px solid var(--it-border)',
+            backgroundColor: 'var(--it-surface)',
             display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
+            flexDirection: 'column',
           }}
         >
-          <div className="user-card">
-            <div className="avatar">{initials(currentUser?.full_name, currentUser?.username)}</div>
-            <div>
-              <div className="uname">{currentUser?.full_name ?? currentUser?.username ?? '—'}</div>
-              <div className="uhandle">@{currentUser?.username ?? 'unknown'}</div>
-              <span className="tag teal">{currentUser?.role ?? '—'}</span>
-            </div>
-          </div>
-          {onLogout && (
-            <button
-              className="btn btn-danger btn-sm"
-              onClick={handleLogout}
-              data-testid="logout-btn"
-              type="button"
-              disabled={loggingOut}
-            >
-              <LogOut size={14} />
-              Sign out
-            </button>
-          )}
-        </div>
-        <div className="sheet" style={{ display: 'flex', alignItems: 'center' }}>
-          <div className="toggle-row" style={{ width: '100%' }}>
-            <div className="toggle-copy">
-              <strong>Interface theme</strong>
-              <span>Light or dark presentation</span>
-            </div>
-            <label className="switch" data-testid="theme-switch-label">
-              <input
-                type="checkbox"
-                checked={isDark}
-                onChange={toggleTheme}
-                data-testid="theme-switch"
-                aria-label="Toggle theme"
-              />
-              <span className="track" />
-            </label>
-          </div>
-        </div>
-      </div>
+          {SECTION_LABELS.filter((item) => !item.adminOnly || isAdmin).map((item) => {
+            const active = section === item.id;
+            return (
+              <button
+                key={item.id}
+                ref={(el) => {
+                  sectionRefs.current[item.id] = el;
+                }}
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                data-testid={`settings-nav-${item.id}`}
+                onClick={() => setSection(item.id)}
+                onKeyDown={(e) => {
+                  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+                  e.preventDefault();
+                  const ids = SECTION_LABELS.filter((s) => !s.adminOnly || isAdmin).map(
+                    (s) => s.id,
+                  );
+                  const index = ids.indexOf(item.id);
+                  const next =
+                    e.key === 'Home'
+                      ? 0
+                      : e.key === 'End'
+                        ? ids.length - 1
+                        : (index + (e.key === 'ArrowDown' ? 1 : -1) + ids.length) % ids.length;
+                  setSection(ids[next]);
+                  sectionRefs.current[ids[next]]?.focus();
+                }}
+                style={{
+                  textAlign: 'left',
+                  padding: '10px 12px',
+                  border: 'none',
+                  borderLeft: active ? '4px solid var(--it-selected-bar)' : '4px solid transparent',
+                  borderBottom: '1px solid var(--it-border)',
+                  background: active ? 'var(--it-selected-bg)' : 'transparent',
+                  color: active ? 'var(--it-selected-fg)' : 'var(--it-text-primary)',
+                  fontWeight: active ? 700 : 500,
+                  fontSize: 13,
+                  cursor: 'pointer',
+                }}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
 
-      {/* ── Store management — artifact sheet ── */}
-      <div className="sheet" style={{ marginTop: 16 }}>
-        <div className="sheet-head">
-          <div>
-            <h2>Store management</h2>
-            <p>Add, edit, and manage store locations</p>
-          </div>
-          <button
-            className="btn btn-primary btn-sm"
-            onClick={handleAddStore}
-            data-testid="add-store-btn"
-            type="button"
-          >
-            <Plus size={14} /> Add store
-          </button>
-        </div>
-        {storesLoading ? (
-          <div role="status" aria-label="Loading stores">
-            <SkeletonTable rows={4} columns={3} />
-          </div>
-        ) : storesError ? (
-          <EmptyState
-            variant="error"
-            heading="Failed to load stores"
-            body={storesError}
-            action={
-              <Button variant="primary" onClick={fetchStores}>
-                Retry
-              </Button>
-            }
-          />
-        ) : stores.length === 0 ? (
-          <EmptyState heading="No stores configured" body="Add your first store to get started" />
-        ) : (
-          <DataTable
-            columns={storeColumns}
-            rows={stores}
-            rowKey={(s) => s.id}
-            data-testid="stores-table"
-          />
-        )}
-      </div>
+        <div style={{ flex: '1 1 auto', minWidth: 0 }}>
+          {section === 'general' && (
+            <>
+              {/* ── Top row — artifact grid-2 equal: user card + theme toggle ── */}
+              <div className="grid-2 equal">
+                <div
+                  className="sheet"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                  }}
+                >
+                  <div className="user-card">
+                    <div className="avatar">
+                      {initials(currentUser?.full_name, currentUser?.username)}
+                    </div>
+                    <div>
+                      <div className="uname">
+                        {currentUser?.full_name ?? currentUser?.username ?? '—'}
+                      </div>
+                      <div className="uhandle">@{currentUser?.username ?? 'unknown'}</div>
+                      <span className="tag teal">{currentUser?.role ?? '—'}</span>
+                    </div>
+                  </div>
+                  {onLogout && (
+                    <button
+                      className="btn btn-danger btn-sm"
+                      onClick={handleLogout}
+                      data-testid="logout-btn"
+                      type="button"
+                      disabled={loggingOut}
+                    >
+                      <LogOut size={14} />
+                      Sign out
+                    </button>
+                  )}
+                </div>
+                <div className="sheet" style={{ display: 'flex', alignItems: 'center' }}>
+                  <div className="toggle-row" style={{ width: '100%' }}>
+                    <div className="toggle-copy">
+                      <strong>Interface theme</strong>
+                      <span>Light or dark presentation</span>
+                    </div>
+                    <label className="switch" data-testid="theme-switch-label">
+                      <input
+                        type="checkbox"
+                        checked={isDark}
+                        onChange={toggleTheme}
+                        data-testid="theme-switch"
+                        aria-label="Toggle theme"
+                      />
+                      <span className="track" />
+                    </label>
+                  </div>
+                </div>
+              </div>
 
-      {/* ── App updates — artifact info-bar ── */}
-      <div className="info-bar" style={{ marginTop: 16 }}>
-        <RefreshCw size={18} />
-        <div className="ib-copy">
-          <strong>App updates</strong>
-          <span>Check for and install updates independently of the server</span>
-        </div>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <button
-            className="btn btn-outline btn-sm"
-            onClick={handleCheckUpdate}
-            type="button"
-            disabled={checkingUpdate || isDownloading}
-          >
-            {checkingUpdate ? 'Checking…' : 'Check for updates'}
-          </button>
-          {updateInfo?.available && (
-            <button
-              className="btn btn-primary btn-sm"
-              onClick={handleDownloadUpdate}
-              type="button"
-              disabled={isDownloading}
-            >
-              <Download size={14} /> Download & Install
-            </button>
+              <div className="sheet" style={{ marginTop: 16 }}>
+                <h2 style={{ fontSize: 15, fontWeight: 600, margin: 0 }}>Keyboard</h2>
+                <div
+                  style={{
+                    marginTop: 8,
+                    fontSize: 13,
+                    color: 'var(--it-text-secondary)',
+                    display: 'grid',
+                    gap: 4,
+                  }}
+                >
+                  <span>
+                    <strong>Ctrl+N</strong> — expand, focus, or collapse the sidebar
+                  </span>
+                  <span>
+                    <strong>Ctrl+R</strong> — open recent receipts and focus search (Sale)
+                  </span>
+                  <span>
+                    <strong>Esc</strong> — close a panel, edit, or clear the current form
+                  </span>
+                  <span>
+                    <strong>Shift+Enter</strong> — save the receipt (Sale)
+                  </span>
+                  <span>
+                    <strong>Arrow keys</strong> — move between sidebar links and list rows
+                  </span>
+                </div>
+              </div>
+            </>
           )}
-        </div>
-      </div>
 
-      {/* Update status lines (kept but inside sheet for artifact flatness) */}
-      {(updateInfo?.error ||
-        updateInfo?.available ||
-        isDownloading ||
-        progress.stage === 'installing' ||
-        !updateInfo?.available) && (
-        <div className="sheet" style={{ marginTop: 12, padding: 12 }}>
-          {updateInfo?.error && (
-            <div
-              style={{
-                padding: 10,
-                background: 'var(--red-tint)',
-                border: '1px solid var(--it-red-border)',
-                color: 'var(--red)',
-                fontSize: 13,
-                display: 'flex',
-                gap: 6,
-                alignItems: 'center',
-              }}
-            >
-              <XCircle size={14} /> Update check failed: {updateInfo.error}
-            </div>
-          )}
-          {!updateInfo?.error && updateInfo?.available && !isDownloading && (
-            <div
-              style={{
-                padding: 10,
-                background: 'var(--amber-tint)',
-                border: '1px solid var(--amber)',
-                color: 'var(--amber-ink)',
-                fontSize: 13,
-              }}
-            >
-              <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                <AlertTriangle size={14} /> Update available!
-                {updateInfo.version ? ` Version ${updateInfo.version} is available.` : ''}
-              </span>
-              {updateInfo.body && (
-                <div style={{ marginTop: 4, opacity: 0.9 }}>{updateInfo.body}</div>
+          {/* ── Store management — artifact sheet ── */}
+          {section === 'stores' && (
+            <div className="sheet" style={{ marginTop: 16 }}>
+              <div className="sheet-head">
+                <div>
+                  <h2>Store management</h2>
+                  <p>Add, edit, and manage store locations</p>
+                </div>
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={handleAddStore}
+                  data-testid="add-store-btn"
+                  type="button"
+                >
+                  <Plus size={14} /> Add store
+                </button>
+              </div>
+              {storesLoading ? (
+                <div role="status" aria-label="Loading stores">
+                  <SkeletonTable rows={4} columns={3} />
+                </div>
+              ) : storesError ? (
+                <EmptyState
+                  variant="error"
+                  heading="Failed to load stores"
+                  body={storesError}
+                  action={
+                    <Button variant="primary" onClick={fetchStores}>
+                      Retry
+                    </Button>
+                  }
+                />
+              ) : stores.length === 0 ? (
+                <EmptyState
+                  heading="No stores configured"
+                  body="Add your first store to get started"
+                />
+              ) : (
+                <DataTable
+                  columns={storeColumns}
+                  rows={stores}
+                  rowKey={(s) => s.id}
+                  data-testid="stores-table"
+                />
               )}
             </div>
           )}
-          {!updateInfo?.error &&
-            !updateInfo?.available &&
-            !checkingUpdate &&
-            !isDownloading &&
-            progress.stage !== 'installing' && (
-              <div
-                style={{
-                  padding: 10,
-                  background: 'var(--green-tint)',
-                  border: '1px solid var(--green)',
-                  color: 'var(--green)',
-                  fontSize: 13,
-                  display: 'flex',
-                  gap: 6,
-                  alignItems: 'center',
-                }}
-              >
-                <CheckCircle size={14} /> Your app is up to date.
+
+          {section === 'sync' && (
+            <div style={{ marginTop: 16 }}>
+              <ServerSection />
+            </div>
+          )}
+
+          {/* ── App updates — artifact info-bar ── */}
+          {section === 'about' && (
+            <React.Fragment>
+              <div className="info-bar" style={{ marginTop: 16 }}>
+                <RefreshCw size={18} />
+                <div className="ib-copy">
+                  <strong>App updates</strong>
+                  <span>Check for and install updates independently of the server</span>
+                </div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <button
+                    className="btn btn-outline btn-sm"
+                    onClick={handleCheckUpdate}
+                    type="button"
+                    disabled={checkingUpdate || isDownloading}
+                  >
+                    {checkingUpdate ? 'Checking…' : 'Check for updates'}
+                  </button>
+                  {updateInfo?.available && (
+                    <button
+                      className="btn btn-primary btn-sm"
+                      onClick={handleDownloadUpdate}
+                      type="button"
+                      disabled={isDownloading}
+                    >
+                      <Download size={14} /> Download & Install
+                    </button>
+                  )}
+                </div>
               </div>
-            )}
-          {(isDownloading || progress.stage === 'installing') && (
-            <div style={{ marginTop: 10 }}>
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  marginBottom: 4,
-                  fontSize: 12,
-                  color: 'var(--it-text-secondary)',
-                }}
-              >
-                <span>{progress.stage === 'installing' ? 'Installing…' : 'Downloading…'}</span>
-                <span>{progress.total ? `${progress.percent}%` : ''}</span>
+
+              {/* Update status lines (kept but inside sheet for artifact flatness) */}
+              <div className="sheet" style={{ marginTop: 12, padding: 12 }}>
+                {updateInfo?.error && (
+                  <div
+                    style={{
+                      padding: 10,
+                      background: 'var(--red-tint)',
+                      border: '1px solid var(--it-red-border)',
+                      color: 'var(--red)',
+                      fontSize: 13,
+                      display: 'flex',
+                      gap: 6,
+                      alignItems: 'center',
+                    }}
+                  >
+                    <XCircle size={14} /> Update check failed: {updateInfo.error}
+                  </div>
+                )}
+                {!updateInfo?.error && updateInfo?.available && !isDownloading && (
+                  <div
+                    style={{
+                      padding: 10,
+                      background: 'var(--amber-tint)',
+                      border: '1px solid var(--amber)',
+                      color: 'var(--amber-ink)',
+                      fontSize: 13,
+                    }}
+                  >
+                    <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <AlertTriangle size={14} /> Update available!
+                      {updateInfo.version ? ` Version ${updateInfo.version} is available.` : ''}
+                    </span>
+                    {updateInfo.body && (
+                      <div style={{ marginTop: 4, opacity: 0.9 }}>{updateInfo.body}</div>
+                    )}
+                  </div>
+                )}
+                {!updateInfo?.error &&
+                  !updateInfo?.available &&
+                  !checkingUpdate &&
+                  !isDownloading &&
+                  progress.stage !== 'installing' && (
+                    <div
+                      style={{
+                        padding: 10,
+                        background: 'var(--green-tint)',
+                        border: '1px solid var(--green)',
+                        color: 'var(--green)',
+                        fontSize: 13,
+                        display: 'flex',
+                        gap: 6,
+                        alignItems: 'center',
+                      }}
+                    >
+                      <CheckCircle size={14} /> Your app is up to date.
+                    </div>
+                  )}
+                {(isDownloading || progress.stage === 'installing') && (
+                  <div style={{ marginTop: 10 }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        marginBottom: 4,
+                        fontSize: 12,
+                        color: 'var(--it-text-secondary)',
+                      }}
+                    >
+                      <span>
+                        {progress.stage === 'installing' ? 'Installing…' : 'Downloading…'}
+                      </span>
+                      <span>{progress.total ? `${progress.percent}%` : ''}</span>
+                    </div>
+                    <div
+                      style={{
+                        width: '100%',
+                        height: 6,
+                        background: 'var(--it-border)',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: progress.total ? `${progress.percent}%` : '100%',
+                          height: '100%',
+                          background:
+                            progress.stage === 'installing' ? 'var(--green)' : 'var(--amber)',
+                          transition: 'width 0.3s',
+                        }}
+                      />
+                    </div>
+                    {progress.stage === 'installing' && (
+                      <p style={{ marginTop: 8, fontSize: 12, color: 'var(--it-text-secondary)' }}>
+                        Update installed. The app will restart momentarily…
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
+            </React.Fragment>
+          )}
+
+          {/* Backup & transfer (Feature 2A) */}
+          {section === 'backup' && (
+            <>
+              <div className="sheet" style={{ marginTop: 16 }}>
+                <div className="sheet-head">
+                  <div>
+                    <h2>Backup &amp; transfer</h2>
+                    <p>
+                      Save a complete copy of this device&apos;s data to a folder you choose, for
+                      moving it to another computer or keeping off-device.
+                    </p>
+                  </div>
+                  <button
+                    className="btn btn-primary btn-sm"
+                    onClick={() => void handleBackUpNow()}
+                    disabled={transferBusy}
+                    type="button"
+                    data-testid="backup-transfer-now"
+                  >
+                    <Download size={14} /> {transferBusy ? 'Backing up…' : 'Back up now'}
+                  </button>
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    border: '1px solid var(--it-border)',
+                    padding: '10px 12px',
+                    marginBottom: 12,
+                  }}
+                >
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        textTransform: 'uppercase',
+                        color: 'var(--it-text-secondary)',
+                      }}
+                    >
+                      Destination
+                    </div>
+                    <div
+                      data-testid="backup-transfer-destination"
+                      style={{
+                        fontFamily: 'var(--it-font-mono)',
+                        fontSize: 12,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {transferDestination || 'Default app folder (backups)'}
+                    </div>
+                  </div>
+                  <button
+                    className="btn btn-outline btn-sm"
+                    onClick={() => void handleChooseBackupLocation()}
+                    disabled={transferBusy}
+                    type="button"
+                    data-testid="backup-transfer-choose"
+                  >
+                    Choose location…
+                  </button>
+                </div>
+
+                {transferStep && (
+                  <p
+                    role="status"
+                    style={{ fontSize: 12, color: 'var(--it-text-secondary)', marginBottom: 10 }}
+                  >
+                    {transferStep}
+                  </p>
+                )}
+
+                {transferError && (
+                  <div
+                    role="alert"
+                    data-testid="backup-transfer-error"
+                    style={{
+                      display: 'flex',
+                      gap: 8,
+                      alignItems: 'flex-start',
+                      border: '1px solid var(--red)',
+                      background: 'var(--red-tint)',
+                      padding: '8px 12px',
+                      fontSize: 12,
+                      marginBottom: 10,
+                    }}
+                  >
+                    <XCircle size={14} color="var(--red)" style={{ flexShrink: 0, marginTop: 1 }} />
+                    <span>{transferError}</span>
+                  </div>
+                )}
+
+                {transferResult && (
+                  <div
+                    data-testid="backup-transfer-result"
+                    style={{
+                      border: '1px solid var(--it-border)',
+                      padding: '10px 12px',
+                      marginBottom: 10,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                      <CheckCircle size={14} color="var(--it-green)" />
+                      <span style={{ fontWeight: 600 }}>Backup complete</span>
+                    </div>
+                    <div
+                      style={{
+                        fontFamily: 'var(--it-font-mono)',
+                        fontSize: 11,
+                        wordBreak: 'break-all',
+                        marginTop: 6,
+                      }}
+                    >
+                      {transferResult.folder}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--it-text-secondary)', marginTop: 4 }}>
+                      {(transferResult.size / 1024).toFixed(1)} KB ·{' '}
+                      {transferResult.manifest.user_count} user
+                      {transferResult.manifest.user_count === 1 ? '' : 's'} ·{' '}
+                      {transferResult.manifest.record_counts.transactions} transactions ·{' '}
+                      {(transferResult.duration_ms / 1000).toFixed(1)}s
+                    </div>
+                  </div>
+                )}
+
+                <p style={{ fontSize: 12, color: 'var(--it-text-secondary)', margin: 0 }}>
+                  Last backup:{' '}
+                  {transferStatus?.last_backup?.created_at
+                    ? new Date(transferStatus.last_backup.created_at).toLocaleString()
+                    : 'none yet'}
+                </p>
+                <p
+                  style={{
+                    display: 'flex',
+                    gap: 8,
+                    alignItems: 'flex-start',
+                    fontSize: 12,
+                    color: 'var(--amber-ink)',
+                    margin: '10px 0 0',
+                  }}
+                >
+                  <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <span>
+                    The backup contains user accounts, password hashes, settings and pending sync
+                    data. Keep it somewhere private.
+                  </span>
+                </p>
+              </div>
+
+              {/* Backup & Restore — kept as sheet to stay consistent */}
+              <div className="sheet" style={{ marginTop: 16 }}>
+                <div className="sheet-head">
+                  <div>
+                    <h2>Local backup &amp; restore</h2>
+                    <p>
+                      A backup is created automatically once per day at midnight. Create one
+                      manually below.
+                    </p>
+                  </div>
+                  <button
+                    className="btn btn-outline btn-sm"
+                    onClick={handleCreateBackup}
+                    disabled={creatingBackup || restoringBackup !== null}
+                    type="button"
+                  >
+                    <Download size={14} /> {creatingBackup ? 'Creating…' : 'Create Backup Now'}
+                  </button>
+                </div>
+                {backupsLoading ? (
+                  <div role="status" aria-label="Loading backups">
+                    <Skeleton height={14} width="100%" count={3} />
+                  </div>
+                ) : backups.length === 0 ? (
+                  <div
+                    style={{
+                      fontSize: 13,
+                      color: 'var(--it-text-secondary)',
+                      border: '1px dashed var(--line-strong)',
+                      padding: 16,
+                      textAlign: 'center',
+                    }}
+                  >
+                    No backups found.
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      border: '1px solid var(--it-border)',
+                      maxHeight: 200,
+                      overflowY: 'auto',
+                    }}
+                  >
+                    {backups.map((b) => (
+                      <div
+                        key={b.filename}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '8px 12px',
+                          borderBottom: '1px solid var(--it-border)',
+                          fontSize: 13,
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontFamily: 'var(--it-font-mono)' }}>{b.filename}</div>
+                          <div style={{ color: 'var(--it-text-secondary)', fontSize: 12 }}>
+                            {new Date(b.created_at).toLocaleString()} · {(b.size / 1024).toFixed(1)}{' '}
+                            KB
+                          </div>
+                        </div>
+                        <button
+                          className="btn btn-outline btn-sm"
+                          onClick={() => handleRestoreBackup(b.filename)}
+                          disabled={restoringBackup !== null}
+                          type="button"
+                        >
+                          <Upload size={14} /> Restore
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {section === 'danger' && isAdmin && (
+            <div
+              className="sheet"
+              style={{ marginTop: 16, borderColor: 'var(--red)', borderWidth: 1 }}
+            >
+              <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start' }}>
+                <div
+                  style={{
+                    width: 40,
+                    height: 40,
+                    background: 'var(--red-tint)',
+                    border: '1px solid var(--red)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  <Trash2 size={18} color="var(--red)" />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <h3 style={{ fontSize: 15, fontWeight: 600, color: 'var(--red)', margin: 0 }}>
+                    Danger Zone — Delete All Data
+                  </h3>
+                  <p style={{ fontSize: 13, color: 'var(--it-text-secondary)', margin: '4px 0 0' }}>
+                    Permanently wipe products, stock records, transactions, day books, and device
+                    registrations. User accounts are preserved.
+                  </p>
+                  <button
+                    className="btn btn-danger btn-sm"
+                    style={{ marginTop: 10 }}
+                    onClick={() => {
+                      setDeleteModalOpen(true);
+                      setDeleteConfirmStoreName('');
+                      setDeleteError(null);
+                    }}
+                    type="button"
+                  >
+                    <Trash2 size={14} /> Delete All Data
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {section === 'about' && (
+            <>
               <div
-                style={{
-                  width: '100%',
-                  height: 6,
-                  background: 'var(--it-border)',
-                  overflow: 'hidden',
-                }}
+                className="sheet"
+                style={{ marginTop: 16, display: 'flex', gap: 14, alignItems: 'center' }}
               >
                 <div
                   style={{
-                    width: progress.total ? `${progress.percent}%` : '100%',
-                    height: '100%',
-                    background: progress.stage === 'installing' ? 'var(--green)' : 'var(--amber)',
-                    transition: 'width 0.3s',
+                    width: 36,
+                    height: 36,
+                    background: 'var(--it-bg)',
+                    border: '1px solid var(--it-border)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
                   }}
-                />
-              </div>
-              {progress.stage === 'installing' && (
-                <p style={{ marginTop: 8, fontSize: 12, color: 'var(--it-text-secondary)' }}>
-                  Update installed. The app will restart momentarily…
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Backup & transfer (Feature 2A) */}
-      <div className="sheet" style={{ marginTop: 16 }}>
-        <div className="sheet-head">
-          <div>
-            <h2>Backup &amp; transfer</h2>
-            <p>
-              Save a complete copy of this device&apos;s data to a folder you choose, for moving it
-              to another computer or keeping off-device.
-            </p>
-          </div>
-          <button
-            className="btn btn-primary btn-sm"
-            onClick={() => void handleBackUpNow()}
-            disabled={transferBusy}
-            type="button"
-            data-testid="backup-transfer-now"
-          >
-            <Download size={14} /> {transferBusy ? 'Backing up…' : 'Back up now'}
-          </button>
-        </div>
-
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 10,
-            border: '1px solid var(--it-border)',
-            padding: '10px 12px',
-            marginBottom: 12,
-          }}
-        >
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div
-              style={{
-                fontSize: 11,
-                textTransform: 'uppercase',
-                color: 'var(--it-text-secondary)',
-              }}
-            >
-              Destination
-            </div>
-            <div
-              data-testid="backup-transfer-destination"
-              style={{
-                fontFamily: 'var(--it-font-mono)',
-                fontSize: 12,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {transferDestination || 'Default app folder (backups)'}
-            </div>
-          </div>
-          <button
-            className="btn btn-outline btn-sm"
-            onClick={() => void handleChooseBackupLocation()}
-            disabled={transferBusy}
-            type="button"
-            data-testid="backup-transfer-choose"
-          >
-            Choose location…
-          </button>
-        </div>
-
-        {transferStep && (
-          <p
-            role="status"
-            style={{ fontSize: 12, color: 'var(--it-text-secondary)', marginBottom: 10 }}
-          >
-            {transferStep}
-          </p>
-        )}
-
-        {transferError && (
-          <div
-            role="alert"
-            data-testid="backup-transfer-error"
-            style={{
-              display: 'flex',
-              gap: 8,
-              alignItems: 'flex-start',
-              border: '1px solid var(--red)',
-              background: 'var(--red-tint)',
-              padding: '8px 12px',
-              fontSize: 12,
-              marginBottom: 10,
-            }}
-          >
-            <XCircle size={14} color="var(--red)" style={{ flexShrink: 0, marginTop: 1 }} />
-            <span>{transferError}</span>
-          </div>
-        )}
-
-        {transferResult && (
-          <div
-            data-testid="backup-transfer-result"
-            style={{ border: '1px solid var(--it-border)', padding: '10px 12px', marginBottom: 10 }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-              <CheckCircle size={14} color="var(--it-green)" />
-              <span style={{ fontWeight: 600 }}>Backup complete</span>
-            </div>
-            <div
-              style={{
-                fontFamily: 'var(--it-font-mono)',
-                fontSize: 11,
-                wordBreak: 'break-all',
-                marginTop: 6,
-              }}
-            >
-              {transferResult.folder}
-            </div>
-            <div style={{ fontSize: 12, color: 'var(--it-text-secondary)', marginTop: 4 }}>
-              {(transferResult.size / 1024).toFixed(1)} KB · {transferResult.manifest.user_count}{' '}
-              user
-              {transferResult.manifest.user_count === 1 ? '' : 's'} ·{' '}
-              {transferResult.manifest.record_counts.transactions} transactions ·{' '}
-              {(transferResult.duration_ms / 1000).toFixed(1)}s
-            </div>
-          </div>
-        )}
-
-        <p style={{ fontSize: 12, color: 'var(--it-text-secondary)', margin: 0 }}>
-          Last backup:{' '}
-          {transferStatus?.last_backup?.created_at
-            ? new Date(transferStatus.last_backup.created_at).toLocaleString()
-            : 'none yet'}
-        </p>
-        <p
-          style={{
-            display: 'flex',
-            gap: 8,
-            alignItems: 'flex-start',
-            fontSize: 12,
-            color: 'var(--amber-ink)',
-            margin: '10px 0 0',
-          }}
-        >
-          <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 1 }} />
-          <span>
-            The backup contains user accounts, password hashes, settings and pending sync data. Keep
-            it somewhere private.
-          </span>
-        </p>
-      </div>
-
-      {/* Backup & Restore — kept as sheet to stay consistent */}
-      <div className="sheet" style={{ marginTop: 16 }}>
-        <div className="sheet-head">
-          <div>
-            <h2>Local backup &amp; restore</h2>
-            <p>
-              A backup is created automatically once per day at midnight. Create one manually below.
-            </p>
-          </div>
-          <button
-            className="btn btn-outline btn-sm"
-            onClick={handleCreateBackup}
-            disabled={creatingBackup || restoringBackup !== null}
-            type="button"
-          >
-            <Download size={14} /> {creatingBackup ? 'Creating…' : 'Create Backup Now'}
-          </button>
-        </div>
-        {backupsLoading ? (
-          <div role="status" aria-label="Loading backups">
-            <Skeleton height={14} width="100%" count={3} />
-          </div>
-        ) : backups.length === 0 ? (
-          <div
-            style={{
-              fontSize: 13,
-              color: 'var(--it-text-secondary)',
-              border: '1px dashed var(--line-strong)',
-              padding: 16,
-              textAlign: 'center',
-            }}
-          >
-            No backups found.
-          </div>
-        ) : (
-          <div style={{ border: '1px solid var(--it-border)', maxHeight: 200, overflowY: 'auto' }}>
-            {backups.map((b) => (
-              <div
-                key={b.filename}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '8px 12px',
-                  borderBottom: '1px solid var(--it-border)',
-                  fontSize: 13,
-                }}
-              >
-                <div>
-                  <div style={{ fontFamily: 'var(--it-font-mono)' }}>{b.filename}</div>
-                  <div style={{ color: 'var(--it-text-secondary)', fontSize: 12 }}>
-                    {new Date(b.created_at).toLocaleString()} · {(b.size / 1024).toFixed(1)} KB
-                  </div>
-                </div>
-                <button
-                  className="btn btn-outline btn-sm"
-                  onClick={() => handleRestoreBackup(b.filename)}
-                  disabled={restoringBackup !== null}
-                  type="button"
                 >
-                  <Upload size={14} /> Restore
-                </button>
+                  <RefreshCw size={16} color="var(--it-text-secondary)" />
+                </div>
+                <div>
+                  <h3 style={{ fontSize: 14, fontWeight: 600, margin: 0 }}>System Information</h3>
+                  <p style={{ fontSize: 13, color: 'var(--it-text-secondary)', margin: '2px 0 0' }}>
+                    invenTory v{appVersion} — Desktop app. Works offline; your data stays on this
+                    device.
+                  </p>
+                </div>
               </div>
-            ))}
-          </div>
-        )}
-      </div>
 
-      {isAdmin && (
-        <div className="sheet" style={{ marginTop: 16, borderColor: 'var(--red)', borderWidth: 1 }}>
-          <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start' }}>
-            <div
-              style={{
-                width: 40,
-                height: 40,
-                background: 'var(--red-tint)',
-                border: '1px solid var(--red)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-              }}
-            >
-              <Trash2 size={18} color="var(--red)" />
-            </div>
-            <div style={{ flex: 1 }}>
-              <h3 style={{ fontSize: 15, fontWeight: 600, color: 'var(--red)', margin: 0 }}>
-                Danger Zone — Delete All Data
-              </h3>
-              <p style={{ fontSize: 13, color: 'var(--it-text-secondary)', margin: '4px 0 0' }}>
-                Permanently wipe products, stock records, transactions, day books, and device
-                registrations. User accounts are preserved.
-              </p>
-              <button
-                className="btn btn-danger btn-sm"
-                style={{ marginTop: 10 }}
-                onClick={() => {
-                  setDeleteModalOpen(true);
-                  setDeleteConfirmStoreName('');
-                  setDeleteError(null);
-                }}
-                type="button"
+              <div className="sheet" style={{ marginTop: 16 }} data-testid="whats-new">
+                <h2 style={{ fontSize: 15, fontWeight: 600, margin: 0 }}>What&apos;s new</h2>
+                {releaseNotes.length === 0 ? (
+                  <p style={{ fontSize: 13, color: 'var(--it-text-secondary)', marginTop: 6 }}>
+                    Release notes are not available in this build.
+                  </p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 14, marginTop: 10 }}>
+                    {releaseNotes.map((release) => (
+                      <div key={release.version}>
+                        <div style={{ fontSize: 13, fontWeight: 700 }}>
+                          v{release.version}
+                          {release.date ? ` — ${release.date}` : ''}
+                        </div>
+                        {release.sections.map((group) => (
+                          <div key={group.heading} style={{ marginTop: 4 }}>
+                            <div style={{ fontSize: 12, fontWeight: 600 }}>{group.heading}</div>
+                            <ul style={{ margin: '2px 0 0 18px', fontSize: 12 }}>
+                              {group.items.map((item, index) => (
+                                <li key={index}>{item}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <p
+                data-testid="settings-copyright"
+                style={{ marginTop: 16, fontSize: 12, color: 'var(--it-text-secondary)' }}
               >
-                <Trash2 size={14} /> Delete All Data
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <div
-        className="sheet"
-        style={{ marginTop: 16, display: 'flex', gap: 14, alignItems: 'center' }}
-      >
-        <div
-          style={{
-            width: 36,
-            height: 36,
-            background: 'var(--it-bg)',
-            border: '1px solid var(--it-border)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-          }}
-        >
-          <RefreshCw size={16} color="var(--it-text-secondary)" />
-        </div>
-        <div>
-          <h3 style={{ fontSize: 14, fontWeight: 600, margin: 0 }}>System Information</h3>
-          <p style={{ fontSize: 13, color: 'var(--it-text-secondary)', margin: '2px 0 0' }}>
-            invenTory v{appVersion} — Desktop app. Works offline; your data stays on this device.
-          </p>
+                {COPYRIGHT}
+              </p>
+            </>
+          )}
         </div>
       </div>
 
