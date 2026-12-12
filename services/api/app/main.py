@@ -24,6 +24,7 @@ from app.api.v1 import (
     dashboard,
     day_books,
     devices,
+    events,
     products,
     stores,
     sync,
@@ -90,6 +91,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 "Please check your DATABASE_URL in .env and ensure special characters in passwords "
                 "(e.g. '@', '#', '%', ':') are percent-encoded (e.g. '@' -> '%40')."
             ) from exc
+
+    # Start Postgres LISTEN/NOTIFY for multi-worker SSE fan-out
+    if not settings.database_url.startswith("sqlite"):
+        import os as _os
+        if "PYTEST_CURRENT_TEST" not in _os.environ:
+            from app.services.event_bus import setup_pg_listener
+            await setup_pg_listener(settings.database_url)
+
     yield
 
 
@@ -254,6 +263,7 @@ app.include_router(auth.router, prefix=API_V1_PREFIX)
 app.include_router(admin.router, prefix=API_V1_PREFIX)
 app.include_router(dashboard.router, prefix=API_V1_PREFIX)
 app.include_router(devices.router, prefix=API_V1_PREFIX)
+app.include_router(events.router, prefix=API_V1_PREFIX)
 app.include_router(sync.router, prefix=API_V1_PREFIX)
 app.include_router(products.router, prefix=API_V1_PREFIX)
 app.include_router(stores.router, prefix=API_V1_PREFIX)

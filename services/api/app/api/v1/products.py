@@ -40,6 +40,15 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/products", tags=["products"])
 
+
+async def _pub_product(product_id: str) -> None:
+    """Fire-and-forget SSE notification after a product write."""
+    try:
+        from app.services.event_bus import publish_change
+        await publish_change("products.changed", product_ids=[product_id])
+    except Exception:  # noqa: BLE001
+        pass  # SSE is best-effort; never fail a write endpoint because of it
+
 # ---------------------------------------------------------------------------
 # Response schemas
 # ---------------------------------------------------------------------------
@@ -461,6 +470,7 @@ async def create_product(
     db.add(product)
     await db.commit()
     await db.refresh(product)
+    import asyncio as _aio; _aio.ensure_future(_pub_product(product.id))
 
     return ProductListItem(
         id=product.id,
@@ -550,6 +560,7 @@ async def update_product(
     )
     db.add(audit)
     await db.commit()
+    import asyncio as _aio; _aio.ensure_future(_pub_product(product.id))
 
     return ProductListItem(
         id=product.id,
@@ -637,6 +648,7 @@ async def patch_product(
     )
     db.add(audit)
     await db.commit()
+    import asyncio as _aio; _aio.ensure_future(_pub_product(product.id))
 
     return ProductListItem(
         id=product.id,
@@ -701,6 +713,7 @@ async def toggle_product_active(
     )
     db.add(audit)
     await db.commit()
+    import asyncio as _aio; _aio.ensure_future(_pub_product(product.id))
 
     return ProductListItem(
         id=product.id,
