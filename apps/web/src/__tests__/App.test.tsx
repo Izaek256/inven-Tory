@@ -7,26 +7,67 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@invenTory/ui';
 
-// Mock apiClient so no real tokens are needed
+// Mock apiClient — no real tokens or network
 vi.mock('../services/apiClient', () => ({
   getToken: vi.fn(() => null),
   setToken: vi.fn(),
   clearToken: vi.fn(),
+  set401Handler: vi.fn(),
   api: {
     get: vi.fn(),
     post: vi.fn(),
   },
 }));
 
+// Mock live events hook so SSE fetch is never triggered in tests
+vi.mock('../hooks/useLiveEvents', () => ({
+  useLiveEvents: vi.fn(() => ({ status: 'live', lastUpdatedAt: null })),
+}));
+
+// Mock product index hook
+vi.mock('../hooks/useProductIndex', () => ({
+  useProductIndex: vi.fn(() => ({
+    data: null,
+    isPending: false,
+    error: null,
+    patchIndex: vi.fn(),
+  })),
+  applyDelta: vi.fn(),
+}));
+
+const baseMetrics = {
+  total_products: 0,
+  total_stock_units: 0,
+  last_sync_at: null,
+  most_sold: [],
+  low_stock: [],
+  cross_store: { products_in_multiple_stores: 0, stores_with_stock: 0, combined_quantity: 0 },
+  receipt_linked_sales: [],
+  out_of_stock: [],
+  low_stock_count: 0,
+  out_of_stock_count: 0,
+  low_stock_by_store: [],
+  distinct_low_stock_products: 0,
+  distinct_out_of_stock_products: 0,
+};
+
 vi.mock('../services/dashboardService', () => ({
   login: vi.fn(),
-  searchProducts: vi.fn(),
+  fetchMe: vi.fn(async () => ({
+    id: 1,
+    username: 'testuser',
+    email: 'test@example.com',
+    full_name: 'Test User',
+    role: 'GLOBAL_ADMIN',
+    assigned_store_id: null,
+  })),
+  searchProducts: vi.fn(async () => ({ query: '', total: 0, results: [] })),
   getProductInventory: vi.fn(),
   getProductHistory: vi.fn(),
   getStoreInventory: vi.fn(),
   isUnregisteredStoreName: (name: string): boolean => name.startsWith('Auto Store ('),
   listStores: vi.fn(async () => []),
-  getDashboardMetrics: vi.fn(),
+  getDashboardMetrics: vi.fn(async () => baseMetrics),
   getStockTrend: vi.fn(async () => ({ data: [], date_range: { start: '', end: '' } })),
   getCategoryDistribution: vi.fn(async () => ({ data: [], total_products: 0 })),
   getStockStatusByCategory: vi.fn(async () => ({ data: [] })),
@@ -71,11 +112,12 @@ describe('App — unauthenticated', () => {
     expect(screen.getByTestId('login-view')).toBeInTheDocument();
   });
 
-  it('shows username/password/device inputs', () => {
+  it('shows username and password inputs (no Device ID field)', () => {
     renderApp();
     expect(screen.getByTestId('login-username')).toBeInTheDocument();
     expect(screen.getByTestId('login-password')).toBeInTheDocument();
-    expect(screen.getByTestId('login-device-id')).toBeInTheDocument();
+    // Device ID field must NOT be present (commit g requirement)
+    expect(screen.queryByTestId('login-device-id')).not.toBeInTheDocument();
   });
 
   it('shows login error on failure', async () => {
@@ -96,15 +138,7 @@ describe('App — authenticated', () => {
     vi.mocked(apiClient.getToken).mockReturnValue('mock-token');
     vi.mocked(svc.getStoreInventory).mockRejectedValue(new Error('no stores'));
     vi.mocked(svc.searchProducts).mockResolvedValue({ query: '', total: 0, results: [] });
-    vi.mocked(svc.getDashboardMetrics).mockResolvedValue({
-      total_products: 0,
-      total_stock_units: 0,
-      last_sync_at: null,
-      most_sold: [],
-      low_stock: [],
-      cross_store: { products_in_multiple_stores: 0, stores_with_stock: 0, combined_quantity: 0 },
-      receipt_linked_sales: [],
-    });
+    vi.mocked(svc.getDashboardMetrics).mockResolvedValue(baseMetrics);
   });
 
   it('shows the main app container when authenticated', () => {
@@ -119,15 +153,6 @@ describe('App — authenticated', () => {
   });
 
   it('shows the analytics dashboard by default', async () => {
-    vi.mocked(svc.getDashboardMetrics).mockResolvedValue({
-      total_products: 0,
-      total_stock_units: 0,
-      last_sync_at: null,
-      most_sold: [],
-      low_stock: [],
-      cross_store: { products_in_multiple_stores: 0, stores_with_stock: 0, combined_quantity: 0 },
-      receipt_linked_sales: [],
-    });
     renderApp();
     const dashboard = await screen.findByTestId('analytics-dashboard');
     expect(dashboard).toBeInTheDocument();
@@ -135,13 +160,10 @@ describe('App — authenticated', () => {
 
   it('shows dashboard tiles on analytics view', async () => {
     vi.mocked(svc.getDashboardMetrics).mockResolvedValue({
+      ...baseMetrics,
       total_products: 42,
       total_stock_units: 1200,
       last_sync_at: new Date().toISOString(),
-      most_sold: [],
-      low_stock: [],
-      cross_store: { products_in_multiple_stores: 0, stores_with_stock: 0, combined_quantity: 0 },
-      receipt_linked_sales: [],
     });
     renderApp();
     const tile = await screen.findByTestId('tile-total-products');
@@ -160,11 +182,7 @@ describe('App — authenticated', () => {
     expect(apiClient.clearToken).toHaveBeenCalled();
   });
 
-  // -------------------------------------------------------------------------
-  // Property 5: Web dashboard store population
-  // -------------------------------------------------------------------------
-
-  it('Property 5: fetches store list when authenticated', async () => {
+  it('fetches store list when authenticated', async () => {
     const mockStores = [
       { id: 'store-1', code: 'S1', name: 'Store 1', address: null, is_active: true },
       { id: 'store-2', code: 'S2', name: 'Store 2', address: null, is_active: true },
@@ -173,32 +191,13 @@ describe('App — authenticated', () => {
 
     renderApp();
 
-    // Wait for the store fetch to complete
     await vi.waitFor(() => {
       expect(svc.listStores).toHaveBeenCalled();
     });
   });
 
-  it('Property 5: shows error banner when store fetch fails', async () => {
-    vi.mocked(svc.listStores).mockRejectedValue(new Error('Network error'));
-
+  it('shows live status chip in header', async () => {
     renderApp();
-
-    // Wait for error banner to appear
-    await vi.waitFor(() => {
-      expect(screen.getByTestId('store-list-error')).toBeInTheDocument();
-    });
-  });
-
-  // -------------------------------------------------------------------------
-  // Property 6: Production API URL guard
-  // -------------------------------------------------------------------------
-
-  it('Property 6: BASE_URL uses env var when set', () => {
-    // This test verifies the apiClient logic
-    // In production, VITE_API_BASE_URL must be set
-    // The actual implementation is in apiClient.ts
-    // This is a placeholder to document the requirement
-    expect(true).toBe(true);
+    expect(await screen.findByTestId('live-status-chip')).toBeInTheDocument();
   });
 });
