@@ -800,6 +800,17 @@
   background: var(--it-blue);
   color: #fff;
 }
+.flash-changed {
+  animation: flashHighlight 1s ease-out;
+}
+@keyframes flashHighlight {
+  0% {
+    background-color: var(--it-amber-surface);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
 .web-bottom-nav--mockup {
   background: var(--it-surface) !important;
   border-top: 1px solid var(--it-border) !important;

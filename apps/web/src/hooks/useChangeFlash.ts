@@ -1,48 +1,81 @@
 /**
- * useChangeFlash — briefly flashes a CSS class on a value when it changes.
+ * Flash effect for changed cells in response to live events.
  *
- * Returns a ref to attach to the element and a boolean `flashing` state.
- * Respects prefers-reduced-motion by not flashing when the user prefers it.
- *
- * Usage:
- *   const { flashing } = useChangeFlash(value);
- *   <span className={flashing ? 'tile-flash' : ''}>{value}</span>
+ * Respects prefers-reduced-motion.
  */
+
 import { useEffect, useRef, useState } from 'react';
 
-const FLASH_DURATION_MS = 600;
-
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  );
+export interface ChangeFlash<T> {
+  id: T;
+  timestamp: number;
 }
 
-export function useChangeFlash<T>(value: T, skipFirst = true): { flashing: boolean } {
-  const [flashing, setFlashing] = useState(false);
-  const prevRef = useRef<T>(value);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isFirstRef = useRef(true);
+/** Track changes and provide a flash class for recent changes. */
+export function useChangeFlash<T>(
+  changes: ChangeFlash<T>[],
+  flashDuration = 1000,
+): (id: T) => string {
+  const [flashingIds, setFlashingIds] = useState<Set<T>>(new Set());
+  const timeoutsRef = useRef<Map<T, ReturnType<typeof setTimeout>>>(new Map());
 
   useEffect(() => {
-    if (isFirstRef.current) {
-      isFirstRef.current = false;
-      prevRef.current = value;
-      return;
+    const now = Date.now();
+    const newFlashing = new Set<T>();
+
+    for (const change of changes) {
+      if (now - change.timestamp < flashDuration) {
+        newFlashing.add(change.id);
+      }
     }
-    if (value === prevRef.current) return;
-    prevRef.current = value;
 
-    if (skipFirst || prefersReducedMotion()) return;
+    // Clear old timeouts
+    for (const id of flashingIds) {
+      if (!newFlashing.has(id)) {
+        const timeout = timeoutsRef.current.get(id);
+        if (timeout) {
+          clearTimeout(timeout);
+          timeoutsRef.current.delete(id);
+        }
+      }
+    }
 
-    if (timerRef.current) clearTimeout(timerRef.current);
-    setFlashing(true);
-    timerRef.current = setTimeout(() => setFlashing(false), FLASH_DURATION_MS);
+    // Set new timeouts
+    for (const id of newFlashing) {
+      if (!flashingIds.has(id)) {
+        const timeout = setTimeout(
+          () => {
+            setFlashingIds((prev) => {
+              const next = new Set(prev);
+              next.delete(id);
+              return next;
+            });
+            timeoutsRef.current.delete(id);
+          },
+          flashDuration - (now - changes.find((c) => c.id === id)!.timestamp),
+        );
+        timeoutsRef.current.set(id, timeout);
+      }
+    }
 
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
+    setFlashingIds(newFlashing);
+
+    return (): void => {
+      for (const timeout of timeoutsRef.current.values()) {
+        clearTimeout(timeout);
+      }
+      timeoutsRef.current.clear();
     };
-  }, [value, skipFirst]);
+  }, [changes, flashDuration, flashingIds]);
 
-  return { flashing };
+  // Check for reduced motion preference
+  const prefersReducedMotion = useRef(
+    typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  ).current;
+
+  if (prefersReducedMotion) {
+    return () => '';
+  }
+
+  return (id: T) => (flashingIds.has(id) ? 'flash-changed' : '');
 }
