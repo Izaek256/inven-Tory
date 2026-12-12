@@ -841,7 +841,9 @@
   border-radius: 10px;
   border: 1px solid;
   white-space: nowrap;
-  transition: color 0.2s, border-color 0.2s;
+  transition:
+    color 0.2s,
+    border-color 0.2s;
 }
 .header-live-chip--live {
   color: var(--it-green-text, #16a34a);
@@ -858,18 +860,33 @@
   border-color: var(--it-border);
   background: var(--it-surface);
 }
-@keyframes spin { to { transform: rotate(360deg); } }
-.spin { animation: spin 1s linear infinite; }
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spin {
+  animation: spin 1s linear infinite;
+}
 
 /* ── Tile flash (changed values) ────────────────────────────────────────── */
 @keyframes tile-flash {
-  0%, 100% { background: transparent; }
-  30% { background: rgba(234, 179, 8, 0.15); }
+  0%,
+  100% {
+    background: transparent;
+  }
+  30% {
+    background: rgba(234, 179, 8, 0.15);
+  }
 }
 .tile-flash {
   animation: tile-flash 0.6s ease;
 }
 @media (prefers-reduced-motion: reduce) {
-  .tile-flash { animation: none; }
-  .spin { animation: none; }
+  .tile-flash {
+    animation: none;
+  }
+  .spin {
+    animation: none;
+  }
 }
