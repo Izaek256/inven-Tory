@@ -23,31 +23,18 @@
  */
 
 import { isTauriEnvironment } from './tauriStoreService';
+import { getApiBaseUrl } from './appSettings';
 import type { AuthSession, TokenResponse, UserRole } from '../types/auth';
 
 // ---------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------
 
-function _getApiBaseUrl(): string {
-  const envBaseUrl =
-    typeof import.meta !== 'undefined'
-      ? (import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL
-      : undefined;
-
-  if (envBaseUrl) {
-    return envBaseUrl;
-  }
-
-  if (import.meta.env.DEV) {
-    return 'http://localhost:8000/api/v1';
-  }
-
-  throw new Error('VITE_API_BASE_URL is not configured. Set it in your .env file.');
-}
-
-/** Base URL of the central API. Injected from env or falls back to default in dev only. */
-const API_BASE_URL: string = _getApiBaseUrl();
+/**
+ * Base URL of the central API. Resolved lazily from the runtime setting,
+ * then VITE_API_BASE_URL, then localhost in DEV only. Because this is async a
+ * server linked at runtime takes effect without an app restart.
+ */
 
 const STORE_FILE = 'auth.dat';
 const SESSION_KEY = 'auth_session';
@@ -354,7 +341,7 @@ async function _apiLogin(
   apiBaseUrl?: string,
   timeoutMs: number = 60000,
 ): Promise<AuthSession> {
-  const baseUrl = apiBaseUrl || API_BASE_URL;
+  const baseUrl = apiBaseUrl || (await getApiBaseUrl());
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let resp: Response;
@@ -413,7 +400,7 @@ async function _tryUpgradeToServerToken(
   currentSession: AuthSession,
 ): Promise<AuthSession | null> {
   try {
-    const resolvedApiBaseUrl = apiBaseUrl || API_BASE_URL;
+    const resolvedApiBaseUrl = apiBaseUrl || (await getApiBaseUrl());
 
     // Check if we're online first
     const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
@@ -486,7 +473,8 @@ export async function tryRefreshToken(): Promise<AuthSession | null> {
   }
 
   try {
-    const resp = await fetch(`${API_BASE_URL}/auth/refresh`, {
+    const baseUrl = await getApiBaseUrl();
+    const resp = await fetch(`${baseUrl}/auth/refresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refresh_token: session.refresh_token }),
@@ -534,10 +522,14 @@ export async function logout(): Promise<void> {
   const session = await _secureRead();
   if (session) {
     // Best-effort server notification (fire-and-forget)
-    fetch(`${API_BASE_URL}/auth/logout`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${session.access_token}` },
-    }).catch(() => undefined);
+    void getApiBaseUrl()
+      .then((baseUrl) =>
+        fetch(`${baseUrl}/auth/logout`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        }),
+      )
+      .catch(() => undefined);
   }
   await _secureClear();
 }

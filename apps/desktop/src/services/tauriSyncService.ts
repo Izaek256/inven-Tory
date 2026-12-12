@@ -38,7 +38,8 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { isTauriEnvironment } from './tauriStoreService';
-import { invalidateStockBalanceCache } from './tauriTransactionService';
+import { getApiBaseUrl } from './appSettings';
+import { invalidateStockBalanceCache, getPendingOutboxCount } from './tauriTransactionService';
 import { Product } from '../types/product';
 import {
   ClientSyncState,
@@ -113,6 +114,15 @@ export type SyncStatusIndicator = 'syncing' | 'synced' | 'error' | 'idle';
 
 /** Prevent concurrent sync runs. */
 let _syncInProgress = false;
+
+/** Notify the UI after each push batch so the Header chip can count down. */
+function _emitSyncProgress(total: number, remaining: number): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('inventory-sync-progress', { detail: { total, remaining } }),
+    );
+  }
+}
 
 /** Handle returned by setTimeout for background sync chaining. */
 let _backgroundTimeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -643,13 +653,9 @@ function _flushPendingOperations(): void {
   _syncStatus = 'syncing';
 
   // Trigger sync with the batched operations
-  const envBaseUrl =
-    typeof import.meta !== 'undefined'
-      ? (import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL
-      : undefined;
-  const apiBaseUrl = (envBaseUrl ?? 'http://localhost:8000/api/v1').replace(/\/+$/, '');
-
-  void triggerSync({ apiBaseUrl, force: true }).catch(() => undefined);
+  void getApiBaseUrl()
+    .then((apiBaseUrl) => triggerSync({ apiBaseUrl, force: true }))
+    .catch(() => undefined);
 }
 
 /**
@@ -1115,6 +1121,14 @@ export async function triggerSync(config: SyncConfig): Promise<ClientSyncState> 
   _syncInProgress = true;
   _syncStatus = 'syncing';
 
+  let initialPending = 0;
+  try {
+    initialPending = await getPendingOutboxCount();
+  } catch {
+    initialPending = 0;
+  }
+  _emitSyncProgress(initialPending, initialPending);
+
   const batchSize = config.batchSize ?? 500;
   let totalRejected = 0;
   let hadRetryableError = false;
@@ -1315,6 +1329,13 @@ export async function triggerSync(config: SyncConfig): Promise<ClientSyncState> 
           }),
         ]);
 
+        try {
+          const remaining = await getPendingOutboxCount();
+          _emitSyncProgress(initialPending, remaining);
+        } catch {
+          // Pending count is UI-only — never fail the sync over it.
+        }
+
         if (rows.length < batchSize) {
           keepGoing = false;
         }
@@ -1399,6 +1420,7 @@ export async function triggerSync(config: SyncConfig): Promise<ClientSyncState> 
     }
   } finally {
     _syncInProgress = false;
+    _emitSyncProgress(initialPending, 0);
   }
 
   return getSyncStatus();
