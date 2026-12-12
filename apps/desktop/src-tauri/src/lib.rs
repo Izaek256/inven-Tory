@@ -6279,29 +6279,62 @@ pub fn apply_restore_background(
         category_distribution.sort_by(|a, b| b["count"].as_i64().cmp(&a["count"].as_i64()));
 
         // ── 9. Stock status by category + low-stock alerts ──
-        //    Classification matches the view: qty <= 0 => out, 0 < qty < 5 => low, else in.
-        const LOW_STOCK_THRESHOLD: i64 = 5;
+        //    Unified rule (matches the server): effective_threshold =
+        //      product.low_stock_threshold ?? DEFAULT_LOW_STOCK_THRESHOLD (5)
+        //    out_of_stock: qty <= 0
+        //    low_stock:    0 < qty < effective_threshold
+        //    in_stock:     qty >= effective_threshold
+        const DEFAULT_LOW_STOCK_THRESHOLD: i64 = 5;
         let mut status_by_cat: std::collections::BTreeMap<String, (i64, i64, i64)> =
             std::collections::BTreeMap::new();
         let mut low_stock: Vec<serde_json::Value> = Vec::new();
+
+        // Fetch per-product thresholds for the products in scope
+        let mut threshold_map: std::collections::HashMap<String, Option<i64>> = std::collections::HashMap::new();
+        {
+            let th_sql = if scoped {
+                format!(
+                    "SELECT p.id, p.low_stock_threshold FROM products p \
+                     JOIN (SELECT DISTINCT product_id FROM stock_balances \
+                           WHERE stock_bucket = 'AVAILABLE' AND store_id = '{}') sb ON sb.product_id = p.id",
+                    sid
+                )
+            } else {
+                "SELECT id, low_stock_threshold FROM products".to_string()
+            };
+            let mut stmt = conn
+                .prepare(&th_sql)
+                .map_err(|e| format!("Failed to prepare threshold query: {}", e))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)))
+                .map_err(|e| format!("Failed to run threshold query: {}", e))?;
+            for row in rows {
+                let (pid, t) = row.map_err(|e| format!("Threshold row error: {}", e))?;
+                threshold_map.insert(pid, t);
+            }
+        }
+
         for (id, name, category) in &products_out {
             let qty = qty_map.get(id).copied().unwrap_or(0);
+            let raw_threshold = threshold_map.get(id).copied().flatten();
+            let eff_threshold = match raw_threshold {
+                Some(t) if t > 0 => t,
+                _ => DEFAULT_LOW_STOCK_THRESHOLD,
+            };
             let entry = status_by_cat.entry(category.clone()).or_insert((0, 0, 0));
             if qty <= 0 {
                 entry.2 += 1;
-            } else if qty < LOW_STOCK_THRESHOLD {
+            } else if qty < eff_threshold {
                 entry.1 += 1;
-            } else {
-                entry.0 += 1;
-            }
-            if qty > 0 && qty < LOW_STOCK_THRESHOLD {
                 low_stock.push(serde_json::json!({
                     "product_id": id,
                     "product_name": name,
                     "current_stock": qty,
-                    "threshold": LOW_STOCK_THRESHOLD,
+                    "threshold": eff_threshold,
                     "category": category,
                 }));
+            } else {
+                entry.0 += 1;
             }
         }
         low_stock.sort_by(|a, b| a["current_stock"].as_i64().cmp(&b["current_stock"].as_i64()));

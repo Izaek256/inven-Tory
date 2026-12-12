@@ -69,6 +69,22 @@ class Settings(BaseSettings):
     slow_query_threshold_ms: int = 500
     sql_echo: bool = False
 
+    # ── Low-stock rule ─────────────────────────────────────────────────────────
+    # Fallback threshold used when a product's own low_stock_threshold is NULL.
+    # The desktop hardcodes 5; this setting keeps the two in sync.
+    default_low_stock_threshold: int = 5
+
+    # ── Server-Sent Events ─────────────────────────────────────────────────────
+    # Maximum simultaneous SSE connections across all workers.
+    sse_max_connections: int = 200
+    # Heartbeat interval in seconds to keep idle streams alive through proxies.
+    sse_heartbeat_seconds: int = 15
+
+    # ── Search index ──────────────────────────────────────────────────────────
+    # When the catalogue exceeds this size the web switches to server-side
+    # search instead of the in-memory index.
+    search_index_max_products: int = 50000
+
     @field_validator("environment")
     @classmethod
     def validate_environment(cls, v: str) -> str:
