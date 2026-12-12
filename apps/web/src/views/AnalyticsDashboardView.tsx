@@ -224,10 +224,6 @@ export function AnalyticsDashboardView({
     return (storesQuery.data ?? []) as StoreListEntry[];
   }, [propStores, storesQuery.data]);
 
-  const activeStoreCount = normalizedStores.filter(
-    (s) => (s as StoreListEntry & { is_active?: boolean }).is_active !== false,
-  ).length;
-  const inactiveStoreCount = normalizedStores.length - activeStoreCount;
   const unitsSoldDelta = getDelta('Units Sold');
   const unitsSoldValue = unitsSoldDelta ? unitsSoldDelta.current_value : null;
   const lowStockCount = metrics?.low_stock_count ?? m.low_stock.length;

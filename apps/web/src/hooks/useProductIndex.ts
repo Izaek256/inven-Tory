@@ -46,6 +46,8 @@ export interface ProductIndex {
   generated_at: string;
   stores: SearchIndexStore[];
   products: SearchIndexProduct[];
+  is_delta?: boolean;
+  deleted_ids?: string[];
 }
 
 const IDB_KEY = 'productIndex:v1';

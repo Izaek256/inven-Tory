@@ -32,7 +32,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections import defaultdict
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -143,7 +143,7 @@ async def publish_change(
 PG_CHANNEL = "inventory_events"
 
 # Injected at startup by setup_pg_listener()
-_pg_notifier: "Callable[[str], Awaitable[None]] | None" = None  # type: ignore[name-defined]
+_pg_notifier: Callable[[str], Awaitable[None]] | None = None
 
 
 async def setup_pg_listener(dsn: str) -> None:
@@ -173,7 +173,7 @@ async def setup_pg_listener(dsn: str) -> None:
         async def _listener_loop() -> None:
             import json
 
-            async def _on_notify(con: object, pid: int, channel: str, payload: str) -> None:  # noqa: ARG001
+            async def _on_notify(con: object, pid: int, channel: str, payload: str) -> None:
                 try:
                     event = json.loads(payload)
                     _fan_out(event)

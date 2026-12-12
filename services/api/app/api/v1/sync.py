@@ -592,22 +592,21 @@ async def push_events(
         await db.commit()
 
         # Publish SSE invalidation hint to all connected web-dashboard clients.
-        # Collect the unique store/product ids touched by accepted transactions.
-        if accepted_events := [r for r in receipts if r.accepted] if payloads else []:
+        # Collect the unique store/product ids touched by this push.
+        if payloads:
             _store_ids = list({p.store_id for p in payloads if p.store_id})
             _product_ids = list({p.product_id for p in payloads if p.product_id})
-            from app.services.event_bus import publish_change
-            await publish_change(
-                "sync.completed",
-                store_ids=_store_ids,
-                product_ids=_product_ids,
-            )
-        elif payloads:
-            # No receipts were accepted but a push still happened —
-            # still notify so clients revalidate.
-            _store_ids = list({p.store_id for p in payloads if p.store_id})
-            from app.services.event_bus import publish_change
-            await publish_change("sync.completed", store_ids=_store_ids, product_ids=[])
+            _accepted_count = sum(1 for r in receipts if r.accepted)
+            if _accepted_count > 0:
+                from app.services.event_bus import publish_change
+                await publish_change(
+                    "sync.completed",
+                    store_ids=_store_ids,
+                    product_ids=_product_ids,
+                )
+            else:
+                from app.services.event_bus import publish_change
+                await publish_change("sync.completed", store_ids=_store_ids, product_ids=[])
 
         now = datetime.now(UTC)
         accepted = sum(1 for r in receipts if r.accepted)

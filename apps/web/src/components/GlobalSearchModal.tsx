@@ -21,7 +21,7 @@
  * - ArrowUp/Down row navigation with Enter to open product drawer
  * - Matched text highlighting
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Modal,
   SearchInput,
@@ -76,7 +76,6 @@ export function GlobalSearchModal({
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [selectedIndex, setSelectedIndex] = useState(-1);
   const [searchHistory, setSearchHistory] = useState<string[]>(() => loadSearchHistory());
-  const inputRef = useRef<HTMLInputElement>(null);
 
   const { data: index, isPending: indexLoading } = useProductIndex();
 
@@ -248,7 +247,6 @@ export function GlobalSearchModal({
         {/* Search input */}
         <div style={{ marginBottom: '12px' }}>
           <SearchInput
-            ref={inputRef}
             autoFocus
             placeholder="Search all stores by name, SKU, brand, model or category..."
             value={query}
@@ -366,7 +364,6 @@ export function GlobalSearchModal({
                   columns={columns}
                   rows={results}
                   rowKey={(r) => r.product.id}
-                  selectedIndex={selectedIndex}
                   data-testid="global-search-results-table"
                 />
               </div>

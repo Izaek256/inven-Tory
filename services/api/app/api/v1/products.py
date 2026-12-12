@@ -19,6 +19,7 @@ GET /api/v1/products/{product_id}/history
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 
@@ -46,7 +47,7 @@ async def _pub_product(product_id: str) -> None:
     try:
         from app.services.event_bus import publish_change
         await publish_change("products.changed", product_ids=[product_id])
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001, S110
         pass  # SSE is best-effort; never fail a write endpoint because of it
 
 # ---------------------------------------------------------------------------
@@ -223,7 +224,7 @@ async def get_search_index(
         )
     ).scalar_one_or_none()
     version_ts = version_row.isoformat() if version_row else "empty"
-    etag = f'"{md5(version_ts.encode()).hexdigest()}"'  # noqa: S324
+    etag = f'"{md5(version_ts.encode()).hexdigest()}"'
 
     # Fetch all stores
     stores_rows = (await db.execute(select(Store).order_by(Store.name))).scalars().all()
@@ -240,10 +241,9 @@ async def get_search_index(
     since_dt: datetime | None = None
     if since:
         try:
-            since_dt = datetime.fromisoformat(since.replace("Z", "+00:00"))
+            since_dt = datetime.fromisoformat(since.replace("Z", "+00:00"))  # noqa: FURB162
             if since_dt.tzinfo is None:
-                from datetime import timezone
-                since_dt = since_dt.replace(tzinfo=timezone.utc)
+                since_dt = since_dt.replace(tzinfo=UTC)
         except (ValueError, AttributeError):
             since_dt = None
 
@@ -470,7 +470,7 @@ async def create_product(
     db.add(product)
     await db.commit()
     await db.refresh(product)
-    import asyncio as _aio; _aio.ensure_future(_pub_product(product.id))
+    asyncio.ensure_future(_pub_product(product.id))
 
     return ProductListItem(
         id=product.id,
@@ -560,7 +560,7 @@ async def update_product(
     )
     db.add(audit)
     await db.commit()
-    import asyncio as _aio; _aio.ensure_future(_pub_product(product.id))
+    asyncio.ensure_future(_pub_product(product.id))
 
     return ProductListItem(
         id=product.id,
@@ -648,7 +648,7 @@ async def patch_product(
     )
     db.add(audit)
     await db.commit()
-    import asyncio as _aio; _aio.ensure_future(_pub_product(product.id))
+    asyncio.ensure_future(_pub_product(product.id))
 
     return ProductListItem(
         id=product.id,
@@ -713,7 +713,7 @@ async def toggle_product_active(
     )
     db.add(audit)
     await db.commit()
-    import asyncio as _aio; _aio.ensure_future(_pub_product(product.id))
+    asyncio.ensure_future(_pub_product(product.id))
 
     return ProductListItem(
         id=product.id,
@@ -768,7 +768,6 @@ async def search_products(
 
     Requires INVENTORY_READ permission (all authenticated roles qualify).
     """
-    from sqlalchemy import text as sa_text
 
     if q.strip():
         if db.bind.dialect.name == "postgresql":
@@ -783,11 +782,8 @@ async def search_products(
             # Typo-tolerance: for tokens of 4+ chars we also try similarity
             # (pg_trgm) so "frezer" finds "freezer".
             tokens = [t.lower() for t in q.strip().split() if t.strip()]
-            if not tokens:
-                where_parts: list = []
-            else:
+            if tokens:
                 # Build per-token clauses (each token must match somewhere)
-                from sqlalchemy import literal_column
 
                 token_clauses = []
                 for token in tokens:

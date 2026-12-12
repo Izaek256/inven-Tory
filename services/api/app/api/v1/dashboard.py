@@ -852,7 +852,7 @@ async def stock_status_by_category(
     for r in rows:
         cat = r.category or "Uncategorised"
         qty = int(r.total_qty) if r.total_qty is not None else 0
-        threshold = r.low_stock_threshold
+        threshold = r.low_stock_threshold  # noqa: F841
 
         if cat not in cat_map:
             cat_map[cat] = {"in_stock": 0, "low_stock": 0, "out_of_stock": 0}

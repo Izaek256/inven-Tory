@@ -20,6 +20,7 @@ for devices belonging to that store.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 
@@ -46,7 +47,7 @@ async def _pub_store(store_id: str) -> None:
     try:
         from app.services.event_bus import publish_change
         await publish_change("stores.changed", store_ids=[store_id])
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001, S110
         pass
 
 # ---------------------------------------------------------------------------
@@ -240,7 +241,7 @@ async def create_store(
         existing_by_id.is_active = True
         await db.commit()
         await db.refresh(existing_by_id)
-        import asyncio as _aio; _aio.ensure_future(_pub_store(existing_by_id.id))
+        asyncio.ensure_future(_pub_store(existing_by_id.id))
         logger.info(
             "Healed auto-provisioned placeholder store %s into '%s' (%s)",
             store_id,
@@ -288,7 +289,7 @@ async def create_store(
         # Keep the existing ID (which might be different from deterministic)
         await db.commit()
         await db.refresh(existing_code_placeholder)
-        import asyncio as _aio; _aio.ensure_future(_pub_store(existing_code_placeholder.id))
+        asyncio.ensure_future(_pub_store(existing_code_placeholder.id))
         logger.info(
             "Healed auto-provisioned placeholder store %s (by code match) into '%s' (%s)",
             existing_code_placeholder.id,
@@ -367,7 +368,7 @@ async def create_store(
         db.add(stock_balance)
 
     await db.commit()
-    import asyncio as _aio; _aio.ensure_future(_pub_store(store.id))
+    asyncio.ensure_future(_pub_store(store.id))
 
     return StoreListItem(
         id=store.id,
@@ -402,7 +403,7 @@ async def update_store(
     store.address = request.address
     await db.commit()
     await db.refresh(store)
-    import asyncio as _aio; _aio.ensure_future(_pub_store(store.id))
+    asyncio.ensure_future(_pub_store(store.id))
 
     return StoreListItem(
         id=store.id,
@@ -440,7 +441,7 @@ async def patch_store(
 
     await db.commit()
     await db.refresh(store)
-    import asyncio as _aio; _aio.ensure_future(_pub_store(store.id))
+    asyncio.ensure_future(_pub_store(store.id))
 
     return StoreListItem(
         id=store.id,
@@ -474,7 +475,7 @@ async def toggle_store_active(
     store.is_active = request.is_active
     await db.commit()
     await db.refresh(store)
-    import asyncio as _aio; _aio.ensure_future(_pub_store(store.id))
+    asyncio.ensure_future(_pub_store(store.id))
 
     return StoreListItem(
         id=store.id,

@@ -31,7 +31,7 @@ import { ThemeToggle, Skeleton } from '@invenTory/ui';
 import { clearToken, getToken, set401Handler } from './services/apiClient';
 import { LoginView } from './views/LoginView';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
-import { listStores, fetchMe } from './services/dashboardService';
+import { listStores, fetchMe, type StoreListItem } from './services/dashboardService';
 import { useLiveEvents } from './hooks/useLiveEvents';
 import './index.css';
 import './styles/dashboard-phase4.css';
@@ -269,13 +269,21 @@ function AppShell(): React.ReactElement {
   // --- stores via React Query (no more useState + useEffect) ---
   const storesQuery = useQuery({
     queryKey: ['listStores'],
-    queryFn: listStores,
+    queryFn: () => listStores(),
     enabled: isAuthenticated,
     staleTime: 60_000,
   });
-  const storeIds = useMemo(() => (storesQuery.data ?? []).map((s) => s.id), [storesQuery.data]);
-  const storeMeta = useMemo(
-    () => (storesQuery.data ?? []).map((s) => ({ id: s.id, code: s.code, name: s.name })),
+  const storeIds = useMemo<string[]>(
+    () => (storesQuery.data ?? []).map((s: StoreListItem) => s.id),
+    [storesQuery.data],
+  );
+  const storeMeta = useMemo<Array<{ id: string; code: string; name: string }>>(
+    () =>
+      (storesQuery.data ?? []).map((s: StoreListItem) => ({
+        id: s.id,
+        code: s.code,
+        name: s.name,
+      })),
     [storesQuery.data],
   );
   const storeListLoading = storesQuery.isPending;

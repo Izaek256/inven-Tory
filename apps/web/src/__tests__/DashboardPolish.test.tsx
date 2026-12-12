@@ -249,9 +249,6 @@ describe('Task C - tile grid is a complete 3x3 grid of pure KPIs', () => {
     render(<AnalyticsDashboardView />);
     const grid = await screen.findByTestId('analytics-tiles');
 
-    const value = (tileId: string): string =>
-      grid.querySelector(`[data-testid="${tileId}-value"]`)?.textContent ?? '';
-
     await waitFor(
       () => {
         // Low Stock tile is now always visible (tile-low-stock)
