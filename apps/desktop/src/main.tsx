@@ -39,3 +39,14 @@ ReactDOM.createRoot(rootElement).render(
     </ThemeProvider>
   </React.StrictMode>,
 );
+
+// Hide the native HTML splash screen now that React has rendered its first
+// frame. The React SplashScreen (shown while authState === 'loading') takes
+// over seamlessly — there is a brief overlap during the CSS fade-out so the
+// user never sees a gap.
+if (
+  typeof window !== 'undefined' &&
+  typeof (window as Window & { __hideSplash?: () => void }).__hideSplash === 'function'
+) {
+  (window as Window & { __hideSplash?: () => void }).__hideSplash!();
+}
