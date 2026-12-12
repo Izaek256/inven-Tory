@@ -26,11 +26,7 @@ interface LoginViewProps {
   apiBaseUrl?: string;
 }
 
-export const LoginView: React.FC<LoginViewProps> = ({
-  deviceId,
-  onLoginSuccess,
-  apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1',
-}) => {
+export const LoginView: React.FC<LoginViewProps> = ({ deviceId, onLoginSuccess, apiBaseUrl }) => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);

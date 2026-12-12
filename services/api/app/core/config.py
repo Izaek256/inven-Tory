@@ -5,7 +5,7 @@ All configuration comes from environment variables (or a .env file).
 No secrets are hard-coded here — see .env.example for the full list.
 """
 
-from pydantic import field_validator, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -17,6 +17,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+        populate_by_name=True,
     )
 
     # ── API ────────────────────────────────────────────────────────────────────
@@ -34,11 +35,19 @@ class Settings(BaseSettings):
     refresh_token_expire_days: int = 30
 
     # ── CORS ───────────────────────────────────────────────────────────────────
-    cors_origins_raw: str = (
-        "http://localhost:5173,http://localhost:3000,http://localhost:3001,"
-        "http://localhost:1420,http://127.0.0.1:1420,http://127.0.0.1:3000,"
-        "http://127.0.0.1:3001,http://127.0.0.1:5173,http://tauri.localhost"
+    # CORS_ORIGINS_RAW is the canonical name; CORS_ORIGINS is accepted too so
+    # the older documented value keeps working.
+    cors_origins_raw: str = Field(
+        default=(
+            "http://localhost:5173,http://localhost:3000,http://localhost:3001,"
+            "http://localhost:1420,http://127.0.0.1:1420,http://127.0.0.1:3000,"
+            "http://127.0.0.1:3001,http://127.0.0.1:5173,http://tauri.localhost"
+        ),
+        validation_alias=AliasChoices("CORS_ORIGINS_RAW", "CORS_ORIGINS"),
     )
+    cors_origin_regex: str = ""
+    # Docs are off in production unless explicitly enabled.
+    enable_docs: bool = True
 
     @property
     def cors_origins(self) -> list[str]:

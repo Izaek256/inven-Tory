@@ -4,6 +4,40 @@ All notable changes to invenTory are documented in this file. This project adher
 
 ## [Unreleased]
 
+## [1.4.1] — 2026-12-12
+
+### Added
+
+- **Keyboard-first navigation.** `Ctrl+N` expands, focuses or collapses the sidebar from any page; `Ctrl+R` opens Recent receipts on Sale and focuses its search without ever reloading the app. Receipt lists support ArrowUp/ArrowDown highlighting, wrap-around and Enter to load the highlighted receipt in edit mode. The shortcut hint bar now includes both shortcuts.
+- **Runtime server link.** Settings → Sync & server links this device to a central API without rebuilding: URL validation, `/health` check, account verification, first sync, linked status, pending count and last sync. Restored local backups show a "not linked to a server yet" notice until a server is linked.
+- **Sync progress.** The header sync chip shows `Syncing: N left` with a thin progress bar that fills as the pending outbox drains, then `Synced`.
+- **Settings sections.** A left section rail (General, Stores, Sync & server, Backup & restore, Danger zone, About) with arrow-key navigation, one section visible at a time.
+- **About.** Version, update controls, generated What's new from `CHANGELOG.md`, and the shared copyright line.
+- **Production deployment.** Production multi-stage API image, `docker-compose.prod.yml` with Caddy automatic HTTPS, Postgres healthchecks, scheduled `pg_dump` backups, CORS regex support, optional docs disablement in production, Vercel configuration for the web app, and `docs/DEPLOYMENT.md`.
+- **Environment examples and guard.** Commented `.env` examples for root, API, desktop and web, plus `scripts/check_env_examples.js` to catch un-documented `VITE_*` / API settings in CI.
+
+### Changed
+
+- **Stronger themes.** Retuned light and dark tokens: deeper paper, clearer borders, amber selected/highlighted rows with a 4px left bar, and 2px amber focus outlines. Light border/line and dark surface contrasts now meet WCAG AA.
+- **Sale layout.** Products panel stays visible and live-filtering beside the receipts panel; narrow windows still use the overlay drawer.
+- **Receipt Esc priority.** Esc closes an unchanged saved receipt immediately, closes the receipts panel when the form is empty, and otherwise asks twice before discarding an unsaved receipt.
+
+### Fixed
+
+- Receipt/Products panel no longer disappears when the receipts sidebar opens.
+- Shortcuts are ignored while a modal is open or an IME composition is active.
+- CORS documentation now matches the real `CORS_ORIGINS_RAW` setting (with `CORS_ORIGINS` accepted as an alias).
+- Desktop starts maximized and sale saves are faster.
+
+### Database
+
+- No schema changes. Runtime server URL and restore state use the existing local `kv_store` table.
+
+### Tooling
+
+- Workspace versions aligned at 1.4.1 (desktop, web, mobile, ui, shared-types, Tauri, API).
+- API version string and `/health` now report 1.4.1.
+
 ## [1.4.0] — 2026-12-08
 
 ### Added — Recent Receipts Sidebar & Saved-Receipt Editing

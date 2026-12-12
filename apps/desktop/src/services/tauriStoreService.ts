@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { Store, CreateStoreInput, UpdateStoreInput, Device } from '../types/store';
+import { getApiBaseUrl } from './appSettings';
 import * as self from './tauriStoreService';
 
 /**
@@ -17,11 +18,7 @@ async function _fetchApi<T>(
   try {
     const { getAccessToken } = await import('./tauriAuthService');
     const token = await getAccessToken();
-    const envBaseUrl =
-      typeof import.meta !== 'undefined'
-        ? (import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL
-        : undefined;
-    const apiBaseUrl = (envBaseUrl ?? 'http://localhost:8000/api/v1').replace(/\/+$/, '');
+    const apiBaseUrl = await getApiBaseUrl();
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',

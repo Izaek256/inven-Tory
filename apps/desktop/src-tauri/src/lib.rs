@@ -5316,6 +5316,39 @@ pub fn apply_restore_background(
         Ok(result)
     }
 
+    /// Read a runtime app setting (API server URL, restore flags) from kv_store.
+    #[tauri::command]
+    pub fn get_app_setting(key: String) -> Result<Option<String>, String> {
+        let conn = get_conn()?;
+        commands::ensure_schema_tables(&conn)?;
+        let value: Option<String> = conn
+            .query_row(
+                "SELECT value FROM kv_store WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .ok();
+        Ok(value)
+    }
+
+    /// Persist a runtime app setting. An empty value deletes the key.
+    #[tauri::command]
+    pub fn set_app_setting(key: String, value: String) -> Result<(), String> {
+        let conn = get_conn()?;
+        commands::ensure_schema_tables(&conn)?;
+        if value.is_empty() {
+            conn.execute("DELETE FROM kv_store WHERE key = ?1", params![key])
+                .map_err(|e| format!("Failed to clear app setting: {}", e))?;
+        } else {
+            conn.execute(
+                "INSERT OR REPLACE INTO kv_store (key, value, updated_at) VALUES (?1, ?2, ?3)",
+                params![key, value, now_iso()],
+            )
+            .map_err(|e| format!("Failed to save app setting: {}", e))?;
+        }
+        Ok(())
+    }
+
     /// Returns true if a product name/sku looks like a server-side auto-provisioned
     /// placeholder (created when a transaction references an unknown product_id).
     fn is_placeholder_product(sku: &str, name: &str) -> bool {
@@ -6785,6 +6818,14 @@ pub fn apply_restore_background(
         fs::rename(&temp_path, &db_path)
             .map_err(|e| format!("Failed to replace database with backup: {}", e))?;
 
+        if let Ok(conn) = Connection::open(&db_path) {
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO kv_store (key, value, updated_at) \
+                 VALUES ('restored_not_linked', 'true', ?1)",
+                params![now_iso()],
+            );
+        }
+
         Ok(format!("Database restored from '{}'. Please restart the application.", filename))
     }
 
@@ -7314,6 +7355,11 @@ pub fn apply_restore_background(
             ensure_schema_tables(&restored)?;
             ensure_day_books_tables(&restored)?;
             stamp_canonical_revision(&restored)?;
+            let _ = restored.execute(
+                "INSERT OR REPLACE INTO kv_store (key, value, updated_at) \
+                 VALUES ('restored_not_linked', 'true', ?1)",
+                params![now_iso()],
+            );
 
             let user_count = count_rows(&restored, "SELECT COUNT(*) FROM users");
             let total_tx = count_rows(&restored, "SELECT COUNT(*) FROM inventory_transactions");
@@ -7546,6 +7592,8 @@ pub fn run() {
             commands::update_transaction_sync_statuses,
             commands::get_last_sync_timestamp,
             commands::set_last_sync_timestamp,
+            commands::get_app_setting,
+            commands::set_app_setting,
             commands::upsert_product_from_server,
             commands::upsert_store_from_server,
             commands::upsert_stock_balance_from_server,

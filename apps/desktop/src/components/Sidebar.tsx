@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { NAV_ITEMS, MORE_NAV_ITEMS, type NavView } from '../config/navigation';
+import { focusPrimaryField } from '../utils/keyboard';
 
 interface SidebarProps {
   currentView: NavView;
@@ -91,6 +92,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         if (onToggleCollapse && !collapsed) {
           e.preventDefault();
           onToggleCollapse();
+          window.setTimeout(() => focusPrimaryField(), 0);
         }
         break;
       }
@@ -139,7 +141,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="rail-brand-text">
           <strong>inven-Tory</strong>
         </div>
-        <span className="rail-brand-version">v1.4.0</span>
+        <span className="rail-brand-version">v1.4.1</span>
       </div>
 
       <div className="nav-group">

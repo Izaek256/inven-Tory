@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Store } from '../types/store';
 import { getDashboardAnalytics } from '../services/tauriDashboardService';
+import { getApiBaseUrl } from '../services/appSettings';
 import { getLastSyncTimestamp, triggerSync } from '../services/tauriSyncService';
 import {
   Button,
@@ -174,11 +175,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setIsSyncing(true);
     setSyncError(null);
     try {
-      const envBaseUrl =
-        typeof import.meta !== 'undefined'
-          ? (import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL
-          : undefined;
-      const apiBaseUrl = (envBaseUrl ?? 'http://localhost:8000/api/v1').replace(/\/+$/, '');
+      const apiBaseUrl = await getApiBaseUrl();
       await triggerSync({ apiBaseUrl, force: true });
       void loadAnalytics();
     } catch (err) {

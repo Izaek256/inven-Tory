@@ -16,6 +16,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
+import { getApiBaseUrl } from '../services/appSettings';
 import { getProducts } from '../services/tauriProductService';
 import { isTauriEnvironment } from '../services/tauriStoreService';
 import { Store } from '../types/store';
@@ -376,21 +377,14 @@ export const DayBooksView: React.FC<DayBooksViewProps> = ({ stores }) => {
   const [savedPdfUrl, setSavedPdfUrl] = useState<string | null>(null);
   const [copiedText, setCopiedText] = useState<boolean>(false);
 
-  const getApiBaseUrl = (): string => {
-    const envBaseUrl =
-      typeof import.meta !== 'undefined'
-        ? (import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL
-        : undefined;
-    return (envBaseUrl ?? 'http://localhost:8000/api/v1').replace(/\/+$/, '');
-  };
-
   const apiFetch = useCallback(async (path: string, options?: RequestInit): Promise<Response> => {
     const token = await getAccessToken();
+    const baseUrl = await getApiBaseUrl();
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     };
-    return fetch(`${getApiBaseUrl()}${path}`, { ...options, headers });
+    return fetch(`${baseUrl}${path}`, { ...options, headers });
   }, []);
 
   const loadDayBooks = useCallback(
