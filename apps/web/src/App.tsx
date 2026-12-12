@@ -316,6 +316,9 @@ function AppShell(): React.ReactElement {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isAuthenticated]);
 
+  // Live data stream — must be called unconditionally before any early return
+  const { status: liveStatus, lastUpdatedAt } = useLiveEvents();
+
   if (!isAuthenticated) {
     return <LoginView onLoginSuccess={() => setIsAuthenticated(true)} />;
   }
@@ -330,15 +333,10 @@ function AppShell(): React.ReactElement {
 
   const effectiveView = currentView === 'recent-activity' ? 'stock-movements' : currentView;
 
-  // Header search submit opens the Global search modal (desktop parity)
   const handleHeaderSearch = (q: string): void => {
     setTopSearch(q);
     setGlobalSearchOpen(true);
   };
-
-  // Live data stream
-  // eslint-disable-next-line react-hooks/rules-of-hooks
-  const { status: liveStatus, lastUpdatedAt } = useLiveEvents();
 
   const renderView = (): React.ReactElement => {
     const skeleton = (
