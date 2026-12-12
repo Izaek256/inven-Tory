@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   BookOpen,
   ChevronLeft,
@@ -49,6 +49,57 @@ import { useActiveStore } from '../context/StoreContext';
 
 const DAYBOOKS_CACHE_PREFIX = 'inven_tory_daybooks_';
 const DAYBOOK_DETAIL_CACHE_PREFIX = 'inven_tory_daybook_detail_';
+
+// ── Keyboard helper: styled <kbd> badge ──────────────────────────────────────
+function Kbd({ children }: { children: React.ReactNode }): React.ReactElement {
+  return (
+    <kbd
+      style={{
+        display: 'inline-block',
+        padding: '1px 5px',
+        border: '1px solid var(--it-border)',
+        borderBottomWidth: '2px',
+        borderRadius: 'var(--it-r-sm)',
+        backgroundColor: 'var(--it-card)',
+        fontFamily: 'var(--it-font-mono)',
+        fontSize: '10px',
+        lineHeight: 1.3,
+        color: 'var(--it-text-primary)',
+        whiteSpace: 'nowrap',
+      }}
+    >
+      {children}
+    </kbd>
+  );
+}
+
+// ── Open a file or URL with the OS default application ───────────────────────
+// In Tauri we use the shell plugin's open() which launches the system default
+// handler (e.g. Adobe Acrobat / Edge for PDFs). In a plain browser we fall
+// back to window.open with the blob URL.
+async function openWithSystem(filePath: string, blobUrl?: string): Promise<void> {
+  if (isTauriEnvironment()) {
+    try {
+      // tauri-plugin-shell is registered in Cargo.toml and lib.rs. The JS
+      // package may not be installed, so we import it dynamically and fall
+      // back gracefully if unavailable.
+      const shellModule = (await import(
+        /* @vite-ignore */
+        '@tauri-apps/plugin-shell' as string
+      ).catch(() => null)) as { open?: (path: string) => Promise<void> } | null;
+      if (shellModule?.open) {
+        await shellModule.open(filePath);
+        return;
+      }
+    } catch {
+      // fall through to browser fallback
+    }
+  }
+  // Browser / fallback: open the blob URL in a new tab
+  if (blobUrl) {
+    window.open(blobUrl, '_blank', 'noopener,noreferrer');
+  }
+}
 
 function _cacheKey(prefix: string, storeId: string): string {
   return `${prefix}${storeId}`;
@@ -121,7 +172,6 @@ async function saveOrDownloadPdf(
       console.warn('Native save_pdf_file failed, falling back to download:', err);
     }
   }
-
   // 3. Fallback: browser download anchor
   const a = document.createElement('a');
   a.href = url;
@@ -376,6 +426,13 @@ export const DayBooksView: React.FC<DayBooksViewProps> = ({ stores }) => {
   const [savedPdfPath, setSavedPdfPath] = useState<string | null>(null);
   const [savedPdfUrl, setSavedPdfUrl] = useState<string | null>(null);
   const [copiedText, setCopiedText] = useState<boolean>(false);
+
+  // ── Keyboard navigation state ─────────────────────────────────────────────
+  // focusedBookIndex: which row in the books list is keyboard-highlighted (-1 = none)
+  // focusedEntryIndex: which row in the entries table is keyboard-highlighted (-1 = none)
+  const [focusedBookIndex, setFocusedBookIndex] = useState<number>(-1);
+  const [focusedEntryIndex, setFocusedEntryIndex] = useState<number>(-1);
+  const viewRef = useRef<HTMLDivElement>(null);
 
   const apiFetch = useCallback(async (path: string, options?: RequestInit): Promise<Response> => {
     const token = await getAccessToken();
@@ -1026,6 +1083,101 @@ export const DayBooksView: React.FC<DayBooksViewProps> = ({ stores }) => {
     setTimeout(() => setCopiedText(false), 2500);
   }, [balanceSheetText]);
 
+  // ── Keyboard navigation handlers ─────────────────────────────────────────
+  // List view: ArrowUp/Down moves focusedBookIndex, Enter opens the focused book.
+  // Detail view: ArrowUp/Down moves focusedEntryIndex, Ctrl+D generates PDF,
+  //              Ctrl+C copies balance sheet text, Ctrl+E edits focused entry,
+  //              Escape goes back to the list.
+  const handleKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>): void => {
+      // Ignore when typing inside an input / textarea
+      const tag = (e.target as HTMLElement).tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (!selectedDayBook) {
+        // ── List view shortcuts ─────────────────────────────────────────────
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setFocusedBookIndex((i) => Math.min(i + 1, dayBooks.length - 1));
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setFocusedBookIndex((i) => Math.max(i - 1, 0));
+        } else if (e.key === 'Enter' && focusedBookIndex >= 0) {
+          e.preventDefault();
+          const book = dayBooks[focusedBookIndex];
+          if (book) void loadDayBookDetail(book.id);
+        }
+        return;
+      }
+
+      // ── Detail view shortcuts ───────────────────────────────────────────
+      const entries = receiptSearch.trim()
+        ? selectedDayBook.entries.filter((e) => receiptMatchTxIds.has(e.transaction_id))
+        : selectedDayBook.entries;
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setFocusedEntryIndex((i) => Math.min(i + 1, entries.length - 1));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setFocusedEntryIndex((i) => Math.max(i - 1, 0));
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        // Cancel any active edit/delete first
+        if (editingEntryId) {
+          setEditingEntryId(null);
+          return;
+        }
+        if (deletingEntryId) {
+          setDeletingEntryId(null);
+          return;
+        }
+        setSelectedDayBook(null);
+        setFocusedEntryIndex(-1);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        if (!loading && selectedDayBook.entries.length > 0) void generateBalanceSheet();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !e.shiftKey) {
+        // Only trigger when focus is not inside a text field (checked at top)
+        if (balanceSheetRows.length > 0) {
+          e.preventDefault();
+          copyBalanceSheetText();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'e') {
+        e.preventDefault();
+        if (focusedEntryIndex >= 0 && focusedEntryIndex < entries.length) {
+          const entry = entries[focusedEntryIndex];
+          if (entry && !editingEntryId) startEditingEntry(entry);
+        }
+      }
+    },
+    [
+      selectedDayBook,
+      dayBooks,
+      focusedBookIndex,
+      focusedEntryIndex,
+      receiptSearch,
+      receiptMatchTxIds,
+      editingEntryId,
+      deletingEntryId,
+      loading,
+      balanceSheetRows,
+      loadDayBookDetail,
+      generateBalanceSheet,
+      copyBalanceSheetText,
+      startEditingEntry,
+    ],
+  );
+
+  // Reset focused indices when view changes
+  useEffect(() => {
+    setFocusedBookIndex(-1);
+  }, [activeStoreId]);
+
+  useEffect(() => {
+    setFocusedEntryIndex(-1);
+  }, [selectedDayBook]);
+
   /** Filter day book entries by receipt number (Task E.1). */
   const handleReceiptSearch = useCallback((): void => {
     if (!selectedDayBook || !receiptSearch.trim()) {
@@ -1091,57 +1243,6 @@ export const DayBooksView: React.FC<DayBooksViewProps> = ({ stores }) => {
     };
     return <Badge status={config.status} label={config.label} />;
   };
-
-  const listColumns: ColumnDef<DayBook>[] = [
-    {
-      key: 'book_date',
-      header: 'Date',
-      render: (db) => formatDate(db.book_date),
-      accessor: (db) => db.book_date,
-    },
-    {
-      key: 'opening_balance',
-      header: 'Opening Balance',
-      numeric: true,
-      render: (db) => db.opening_balance,
-      accessor: (db) => db.opening_balance,
-    },
-    {
-      key: 'closing_balance',
-      header: 'Closing Balance',
-      numeric: true,
-      render: (db) => db.closing_balance ?? '—',
-      accessor: (db) => db.closing_balance,
-    },
-    {
-      key: 'balance_sheet_generated',
-      header: 'Balance Sheet',
-      render: (db) =>
-        db.balance_sheet_generated ? (
-          <Badge status="ACTIVE" label="Generated" />
-        ) : (
-          <Badge status="INACTIVE" label="Pending" />
-        ),
-      accessor: (db) => db.balance_sheet_generated,
-    },
-    {
-      key: 'actions',
-      header: 'Actions',
-      numeric: true,
-      render: (db) => (
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() => loadDayBookDetail(db.id)}
-          disabled={loading}
-        >
-          <FileText size={14} />
-          <span>View</span>
-        </Button>
-      ),
-      accessor: (db) => db.id,
-    },
-  ];
 
   const entryColumns: ColumnDef<DayBookEntry>[] = [
     {
@@ -1356,7 +1457,14 @@ export const DayBooksView: React.FC<DayBooksViewProps> = ({ stores }) => {
   ];
 
   return (
-    <div className="view-container" data-testid="day-books-view">
+    <div
+      className="view-container"
+      data-testid="day-books-view"
+      ref={viewRef}
+      tabIndex={-1}
+      onKeyDown={handleKeyDown}
+      style={{ outline: 'none' }}
+    >
       <div className="view-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <BookOpen size={24} color="var(--it-green)" />
@@ -1413,6 +1521,37 @@ export const DayBooksView: React.FC<DayBooksViewProps> = ({ stores }) => {
 
       {!selectedDayBook ? (
         <>
+          {/* ── Shortcut hint bar — List view ── */}
+          <div
+            data-testid="daybooks-shortcut-hints"
+            style={{
+              flexShrink: 0,
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '4px 14px',
+              marginBottom: '12px',
+              padding: '4px 8px',
+              border: '1px solid var(--it-border)',
+              backgroundColor: 'var(--it-surface)',
+              fontSize: '10.5px',
+              lineHeight: 1.3,
+              color: 'var(--it-text-secondary)',
+            }}
+          >
+            {[
+              { keys: '↑ / ↓', label: 'navigate books' },
+              { keys: 'Enter', label: 'open book' },
+              { keys: 'Ctrl+N', label: 'navigation' },
+            ].map((h) => (
+              <span
+                key={h.keys}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+              >
+                <Kbd>{h.keys}</Kbd>
+                <span>{h.label}</span>
+              </span>
+            ))}
+          </div>
           <div
             style={{
               backgroundColor: 'var(--it-card)',
@@ -1431,22 +1570,131 @@ export const DayBooksView: React.FC<DayBooksViewProps> = ({ stores }) => {
                 body="Day books are generated from synced stock operations. Perform operations offline and sync to see them here."
               />
             ) : (
-              <DataTable
-                columns={listColumns}
-                rows={dayBooks}
-                rowKey={(db) => db.id}
+              <div
+                role="listbox"
+                aria-label="Day books"
                 data-testid="day-books-table"
-              />
+                style={{ border: '1px solid var(--it-border)' }}
+              >
+                {/* Header */}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '2fr 1fr 1fr 1fr 100px',
+                    padding: '6px 12px',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.04em',
+                    color: 'var(--it-text-secondary)',
+                    borderBottom: '1px solid var(--it-border)',
+                    backgroundColor: 'var(--it-surface)',
+                  }}
+                >
+                  <span>Date</span>
+                  <span style={{ textAlign: 'right' }}>Opening</span>
+                  <span style={{ textAlign: 'right' }}>Closing</span>
+                  <span>Balance Sheet</span>
+                  <span style={{ textAlign: 'right' }}></span>
+                </div>
+                {dayBooks.map((db, idx) => {
+                  const isFocused = idx === focusedBookIndex;
+                  return (
+                    <div
+                      key={db.id}
+                      id={`daybook-row-${db.id}`}
+                      role="option"
+                      aria-selected={isFocused}
+                      onClick={() => void loadDayBookDetail(db.id)}
+                      onMouseEnter={() => setFocusedBookIndex(idx)}
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '2fr 1fr 1fr 1fr 100px',
+                        padding: '10px 12px',
+                        fontSize: 13,
+                        cursor: 'pointer',
+                        borderBottom: '1px solid var(--it-border)',
+                        borderLeft: isFocused
+                          ? '4px solid var(--it-selected-bar)'
+                          : '4px solid transparent',
+                        backgroundColor: isFocused ? 'var(--it-selected-bg)' : 'transparent',
+                        transition: 'background 80ms',
+                      }}
+                    >
+                      <span style={{ fontWeight: isFocused ? 700 : 500 }}>
+                        {formatDate(db.book_date)}
+                      </span>
+                      <span style={{ textAlign: 'right' }}>{db.opening_balance}</span>
+                      <span style={{ textAlign: 'right' }}>{db.closing_balance ?? '—'}</span>
+                      <span>
+                        {db.balance_sheet_generated ? (
+                          <Badge status="ACTIVE" label="Generated" />
+                        ) : (
+                          <Badge status="INACTIVE" label="Pending" />
+                        )}
+                      </span>
+                      <span style={{ textAlign: 'right' }}>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            void loadDayBookDetail(db.id);
+                          }}
+                          disabled={loading}
+                        >
+                          <FileText size={14} />
+                          <span>View</span>
+                        </Button>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         </>
       ) : (
         <>
-          <div style={{ marginBottom: '16px' }}>
+          <div style={{ marginBottom: '12px' }}>
             <Button variant="secondary" onClick={() => setSelectedDayBook(null)} disabled={loading}>
               <ChevronLeft size={16} />
               <span>Back to List</span>
             </Button>
+          </div>
+
+          {/* ── Shortcut hint bar — Detail view ── */}
+          <div
+            data-testid="daybooks-detail-shortcut-hints"
+            style={{
+              flexShrink: 0,
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '4px 14px',
+              marginBottom: '12px',
+              padding: '4px 8px',
+              border: '1px solid var(--it-border)',
+              backgroundColor: 'var(--it-surface)',
+              fontSize: '10.5px',
+              lineHeight: 1.3,
+              color: 'var(--it-text-secondary)',
+            }}
+          >
+            {[
+              { keys: '↑ / ↓', label: 'navigate entries' },
+              { keys: 'Ctrl+E', label: 'edit focused entry' },
+              { keys: 'Ctrl+D', label: 'download PDF' },
+              { keys: 'Ctrl+C', label: 'copy text' },
+              { keys: 'Esc', label: 'back to list' },
+            ].map((h) => (
+              <span
+                key={h.keys}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+              >
+                <Kbd>{h.keys}</Kbd>
+                <span>{h.label}</span>
+              </span>
+            ))}
           </div>
 
           <div
@@ -1560,23 +1808,26 @@ export const DayBooksView: React.FC<DayBooksViewProps> = ({ stores }) => {
                   {savedPdfPath}
                 </div>
                 {savedPdfUrl && (
-                  <a
-                    href={savedPdfUrl}
-                    target="_blank"
-                    rel="noreferrer"
+                  <button
+                    type="button"
+                    onClick={() => void openWithSystem(savedPdfPath!, savedPdfUrl)}
                     style={{
                       fontSize: '12px',
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '4px',
                       color: 'var(--it-primary)',
-                      textDecoration: 'none',
+                      background: 'none',
+                      border: 'none',
+                      cursor: 'pointer',
+                      padding: 0,
+                      textDecoration: 'underline',
                     }}
                     data-testid="pdf-view-link"
                   >
                     <ExternalLink size={12} />
-                    <span>View PDF in browser</span>
-                  </a>
+                    <span>Open PDF</span>
+                  </button>
                 )}
               </div>
             )}
@@ -1717,12 +1968,30 @@ export const DayBooksView: React.FC<DayBooksViewProps> = ({ stores }) => {
                 body="Stock operations will appear here as they are performed."
               />
             ) : (
-              <DataTable
-                columns={entryColumns}
-                rows={receiptSearch.trim() ? receiptFilteredEntries : selectedDayBook.entries}
-                rowKey={(entry) => entry.id}
-                data-testid="day-book-entries-table"
-              />
+              <div
+                ref={(el) => {
+                  // Scroll focused entry row into view when navigating with keyboard
+                  if (el && focusedEntryIndex >= 0) {
+                    const rows = el.querySelectorAll('tr.it-tr');
+                    const target = rows[focusedEntryIndex] as HTMLElement | undefined;
+                    target?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                  }
+                }}
+              >
+                <DataTable
+                  columns={entryColumns}
+                  rows={receiptSearch.trim() ? receiptFilteredEntries : selectedDayBook.entries}
+                  rowKey={(entry) => entry.id}
+                  data-testid="day-book-entries-table"
+                  rowClassName={(entry) => {
+                    const entries = receiptSearch.trim()
+                      ? receiptFilteredEntries
+                      : selectedDayBook.entries;
+                    const idx = entries.indexOf(entry);
+                    return idx === focusedEntryIndex ? 'it-tr--selected' : undefined;
+                  }}
+                />
+              </div>
             )}
           </div>
         </>
