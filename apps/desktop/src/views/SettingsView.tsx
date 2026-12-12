@@ -443,17 +443,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ currentUser, onLogou
         </div>
       </div>
 
-      <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
+      <div
+        style={{
+          display: 'flex',
+          gap: 16,
+          alignItems: 'stretch',
+          minHeight: 'calc(100vh - 190px)',
+        }}
+      >
         <nav
           aria-label="Settings sections"
           data-testid="settings-sections"
           style={{
-            flex: '0 0 190px',
-            width: 190,
+            flex: '0 0 210px',
+            width: 210,
             border: '1px solid var(--it-border)',
             backgroundColor: 'var(--it-surface)',
             display: 'flex',
             flexDirection: 'column',
+            alignSelf: 'stretch',
           }}
         >
           {SECTION_LABELS.filter((item) => !item.adminOnly || isAdmin).map((item) => {
@@ -503,9 +511,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ currentUser, onLogou
           })}
         </nav>
 
-        <div style={{ flex: '1 1 auto', minWidth: 0 }}>
+        <div style={{ flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
           {section === 'general' && (
-            <>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16, flex: '1 1 auto' }}>
               {/* ── Top row — artifact grid-2 equal: user card + theme toggle ── */}
               <div className="grid-2 equal">
                 <div
@@ -562,15 +570,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ currentUser, onLogou
                 </div>
               </div>
 
-              <div className="sheet" style={{ marginTop: 16 }}>
+              <div className="sheet" style={{ flex: '1 1 auto' }}>
                 <h2 style={{ fontSize: 15, fontWeight: 600, margin: 0 }}>Keyboard</h2>
                 <div
                   style={{
-                    marginTop: 8,
+                    marginTop: 10,
                     fontSize: 13,
                     color: 'var(--it-text-secondary)',
                     display: 'grid',
-                    gap: 4,
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                    gap: '8px 24px',
                   }}
                 >
                   <span>
@@ -590,7 +599,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ currentUser, onLogou
                   </span>
                 </div>
               </div>
-            </>
+            </div>
           )}
 
           {/* ── Store management — artifact sheet ── */}

@@ -85,14 +85,14 @@ function Kbd({ children }: { children: React.ReactNode }): React.ReactElement {
     <kbd
       style={{
         display: 'inline-block',
-        padding: '2px 6px',
+        padding: '1px 5px',
         border: '1px solid var(--it-border)',
         borderBottomWidth: '2px',
         borderRadius: 'var(--it-r-sm)',
         backgroundColor: 'var(--it-card)',
         fontFamily: 'var(--it-font-mono)',
-        fontSize: '11px',
-        lineHeight: 1.4,
+        fontSize: '10px',
+        lineHeight: 1.3,
         color: 'var(--it-text-primary)',
         whiteSpace: 'nowrap',
       }}
@@ -118,11 +118,11 @@ const fieldStyle: React.CSSProperties = {
 const hintItems = [
   { id: 'ctrl-r', keys: 'Ctrl+R', label: 'recent receipts' },
   { id: 'ctrl-n', keys: 'Ctrl+N', label: 'navigation' },
-  { id: 'enter', keys: 'Enter', label: 'next field / commit row' },
-  { id: 'back', keys: 'Shift+Backspace', label: 'go back and edit previous field or row' },
-  { id: 'save-empty', keys: 'Enter on empty product', label: 'save receipt' },
-  { id: 'shift-enter', keys: 'Shift+Enter', label: 'save receipt now' },
-  { id: 'esc', keys: 'Esc', label: 'discard receipt' },
+  { id: 'enter', keys: 'Enter', label: 'next field' },
+  { id: 'back', keys: 'Shift+Backspace', label: 'previous field' },
+  { id: 'save-empty', keys: 'Enter (empty)', label: 'save receipt' },
+  { id: 'shift-enter', keys: 'Shift+Enter', label: 'save now' },
+  { id: 'esc', keys: 'Esc', label: 'discard' },
 ];
 
 /** Bottom bar for the Sale view. Rendered by the view so it stays below the entry log. */
@@ -134,13 +134,14 @@ export function SaleShortcutHints(): React.ReactElement {
         flexShrink: 0,
         display: 'flex',
         flexWrap: 'wrap',
-        gap: '12px 18px',
-        marginTop: '10px',
-        padding: '8px 10px',
+        gap: '4px 14px',
+        marginTop: '6px',
+        padding: '4px 8px',
         border: '1px solid var(--it-border)',
-        borderRadius: 'var(--it-r-md)',
+        borderRadius: 'var(--it-r-sm)',
         backgroundColor: 'var(--it-surface)',
-        fontSize: '11px',
+        fontSize: '10.5px',
+        lineHeight: 1.3,
         color: 'var(--it-text-secondary)',
       }}
     >
