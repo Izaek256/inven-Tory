@@ -56,6 +56,10 @@ export interface SaleReceiptEntryProps {
   receiptsPanel?: React.ReactNode;
   receiptsOpen?: boolean;
   receiptsWide?: boolean;
+  /** Close the receipts panel (Esc when the receipt itself is empty). */
+  onCloseReceipts?: () => void;
+  /** Increment to move focus back to Receipt No. */
+  focusReceiptToken?: number;
 }
 
 let rowSeq = 0;
@@ -112,6 +116,8 @@ const fieldStyle: React.CSSProperties = {
 };
 
 const hintItems = [
+  { id: 'ctrl-r', keys: 'Ctrl+R', label: 'recent receipts' },
+  { id: 'ctrl-n', keys: 'Ctrl+N', label: 'navigation' },
   { id: 'enter', keys: 'Enter', label: 'next field / commit row' },
   { id: 'back', keys: 'Shift+Backspace', label: 'go back and edit previous field or row' },
   { id: 'save-empty', keys: 'Enter on empty product', label: 'save receipt' },
@@ -162,6 +168,8 @@ export function SaleReceiptEntry({
   receiptsPanel,
   receiptsOpen = false,
   receiptsWide = true,
+  onCloseReceipts,
+  focusReceiptToken = 0,
 }: SaleReceiptEntryProps): React.ReactElement {
   const [initialRows] = useState<SaleRow[]>(() => {
     if (!editMode) return [createRow()];
@@ -216,6 +224,12 @@ export function SaleReceiptEntry({
     }, 0);
     return () => clearTimeout(timer);
   }, [focus]);
+
+  useEffect(() => {
+    if (focusReceiptToken === 0) return;
+    setFocus({ kind: 'header', field: 'receipt' });
+    setEscArmed(false);
+  }, [focusReceiptToken]);
 
   // Filter the same way the panel does so Enter selects exactly what is shown.
   const filteredAllItems = useMemo(() => {
@@ -664,10 +678,17 @@ export function SaleReceiptEntry({
           receiptNumber.trim() !== '' ||
           customerName.trim() !== '' ||
           rows.some((r) => r.committed || r.productName.trim() !== '' || r.quantity.trim() !== '1');
+        // A loaded receipt with no edits closes on one Esc.
+        if (editMode && !editDirty) {
+          setEscArmed(false);
+          requestClose();
+          return;
+        }
         if (!hasContent) {
           setEscArmed(false);
           setError(null);
           setSuccess(null);
+          if (receiptsOpen && onCloseReceipts) onCloseReceipts();
           return;
         }
         if (escArmed) {
@@ -710,7 +731,10 @@ export function SaleReceiptEntry({
       attemptSave,
       handleBack,
       editMode,
+      editDirty,
       requestClose,
+      receiptsOpen,
+      onCloseReceipts,
     ],
   );
 
@@ -824,6 +848,7 @@ export function SaleReceiptEntry({
               ref={(el) => {
                 refs.current['header-receipt'] = el;
               }}
+              data-primary-focus="sale-receipt"
               value={receiptNumber}
               disabled={headerLocked || saving || editing}
               inputMode="numeric"
@@ -1027,6 +1052,9 @@ export function SaleReceiptEntry({
                     <td style={{ padding: '3px 4px' }}>
                       <input
                         data-testid={`cell-${rowIndex}-product`}
+                        data-primary-focus={
+                          rowIndex === rows.length - 1 ? 'sale-product' : undefined
+                        }
                         ref={(el) => {
                           refs.current[`${row.id}-product`] = el;
                         }}

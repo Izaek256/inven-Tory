@@ -30,6 +30,8 @@ import { OfflineAuthBanner } from './components/OfflineAuthBanner';
 import { getStores } from './services/tauriStoreService';
 import { getSession, isAuthenticated, logout } from './services/tauriAuthService';
 import { startBackgroundSync, stopBackgroundSync, triggerSync } from './services/tauriSyncService';
+import { getApiBaseUrl } from './services/appSettings';
+import { focusPrimaryField, isImeComposing, isModalOpen } from './utils/keyboard';
 import { useAppState } from './hooks/useAppState';
 import { useGenesisState } from './hooks/useGenesisState';
 import { useUiLabOpen } from './uiLab/state';
@@ -318,6 +320,15 @@ export function App(): React.ReactElement {
     };
   }, [fetchStores]);
 
+  useEffect(() => {
+    const handleNavigate = (event: Event): void => {
+      const target = (event as CustomEvent<string>).detail;
+      if (target) setCurrentView(target as typeof currentView);
+    };
+    window.addEventListener('inven-tory:navigate', handleNavigate);
+    return (): void => window.removeEventListener('inven-tory:navigate', handleNavigate);
+  }, [setCurrentView]);
+
   // Background Sync Engine
   useEffect(() => {
     // UI Lab (dev only): never start (and via cleanup, stop) background sync
@@ -326,38 +337,38 @@ export function App(): React.ReactElement {
       return;
     }
     if (authState === 'authenticated') {
-      const envBaseUrl =
-        typeof import.meta !== 'undefined'
-          ? (import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL
-          : undefined;
+      let cancelled = false;
+      let started = false;
+      void (async (): Promise<void> => {
+        let apiBaseUrl: string | null = null;
+        try {
+          apiBaseUrl = await getApiBaseUrl();
+        } catch {
+          apiBaseUrl = null;
+        }
+        if (cancelled) return;
 
-      // Only start sync if we have a configured API base URL (not local dev server)
-      // This prevents unnecessary connection attempts in production builds
-      const apiBaseUrl = envBaseUrl ? envBaseUrl.replace(/\/+$/, '') : null;
+        // Only start sync if we have a configured API base URL (not local dev server)
+        if (apiBaseUrl && !apiBaseUrl.includes('localhost') && !apiBaseUrl.includes('127.0.0.1')) {
+          started = true;
+          startBackgroundSync({ apiBaseUrl }, 30_000);
 
-      if (apiBaseUrl && !apiBaseUrl.includes('localhost') && !apiBaseUrl.includes('127.0.0.1')) {
-        // Start background sync with configured server
-        startBackgroundSync({ apiBaseUrl }, 30_000);
+          void triggerSync({ apiBaseUrl, force: true })
+            .then(() => fetchStores())
+            .catch((err) => {
+              // eslint-disable-next-line no-console
+              console.info('[App] Initial sync failed (expected if offline):', err);
+            });
+        } else {
+          // No API server linked - run in offline mode
+          void fetchStores();
+        }
+      })();
 
-        // Trigger initial sync immediately
-        void triggerSync({ apiBaseUrl, force: true })
-          .then(() => {
-            return fetchStores();
-          })
-          .catch((err) => {
-            // Silently handle sync errors - app should work offline
-            // eslint-disable-next-line no-console
-            console.info('[App] Initial sync failed (expected if offline):', err);
-          });
-
-        return (): void => {
-          stopBackgroundSync();
-        };
-      } else {
-        // No API server configured - run in offline mode
-        // Just fetch stores from local database
-        void fetchStores();
-      }
+      return (): void => {
+        cancelled = true;
+        if (started) stopBackgroundSync();
+      };
     }
   }, [authState, fetchStores, uiLabOpen]);
 
@@ -369,25 +380,18 @@ export function App(): React.ReactElement {
     }
     const handleOnline = (): void => {
       if (authState === 'authenticated' || authState === 'expired_offline') {
-        const envBaseUrl =
-          typeof import.meta !== 'undefined'
-            ? (import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL
-            : undefined;
-
-        // Only attempt sync if we have a configured API base URL (not local dev server)
-        const apiBaseUrl = envBaseUrl ? envBaseUrl.replace(/\/+$/, '') : null;
-
-        if (apiBaseUrl && !apiBaseUrl.includes('localhost') && !apiBaseUrl.includes('127.0.0.1')) {
-          void triggerSync({ apiBaseUrl, force: true })
-            .then(() => {
-              return fetchStores();
-            })
-            .catch((err) => {
-              // Silently handle sync errors - app should work offline
-              // eslint-disable-next-line no-console
-              console.info('[App] Reconnection sync failed (expected if offline):', err);
-            });
-        }
+        void (async (): Promise<void> => {
+          try {
+            const apiBaseUrl = await getApiBaseUrl();
+            if (apiBaseUrl.includes('localhost') || apiBaseUrl.includes('127.0.0.1')) return;
+            await triggerSync({ apiBaseUrl, force: true });
+            await fetchStores();
+          } catch (err) {
+            // Silently handle sync errors - app should work offline
+            // eslint-disable-next-line no-console
+            console.info('[App] Reconnection sync failed (expected if offline):', err);
+          }
+        })();
       }
     };
 
@@ -555,6 +559,52 @@ export function App(): React.ReactElement {
     const timer = window.setTimeout(() => setLiveMessage(''), 1500);
     return (): void => window.clearTimeout(timer);
   }, [currentView, authState]);
+
+  // Ctrl+R: never reload. On Sale it opens/focuses recent receipts; other
+  // pages keep the browser default suppressed.
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent): void => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      if (e.key.toLowerCase() !== 'r') return;
+      e.preventDefault();
+      if (isModalOpen() || isImeComposing(e)) return;
+      if (currentView === 'sale_stock') {
+        window.dispatchEvent(new CustomEvent('inven-tory:focus-receipts'));
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return (): void => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [currentView]);
+
+  // Global Ctrl+N: expand/focus/collapse the navigation sidebar.
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent): void => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      if (e.key.toLowerCase() !== 'n') return;
+      // Always stop the webview/ browser default (new window / new tab).
+      e.preventDefault();
+      if (isModalOpen() || isImeComposing(e)) return;
+      if (authState !== 'authenticated' && authState !== 'expired_offline') return;
+
+      const sidebar = document.querySelector<HTMLElement>('[data-testid="app-sidebar"]');
+      const activeItem =
+        sidebar?.querySelector<HTMLElement>(`.nav-item.active`) ??
+        sidebar?.querySelector<HTMLElement>('.nav-item');
+      const focusInside = Boolean(sidebar && sidebar.contains(document.activeElement));
+
+      if (sidebarCollapsed) {
+        setSidebarCollapsed(false);
+        window.setTimeout(() => activeItem?.focus(), 0);
+      } else if (!focusInside) {
+        activeItem?.focus();
+      } else {
+        setSidebarCollapsed(true);
+        window.setTimeout(() => focusPrimaryField(), 0);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return (): void => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [authState, sidebarCollapsed]);
 
   const handleReauthSuccess = (): void => {
     const refresh = async (): Promise<void> => {

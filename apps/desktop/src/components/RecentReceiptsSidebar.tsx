@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { Loader2, Receipt, Search, X } from 'lucide-react';
 import type { RecentReceipt } from '../services/tauriTransactionService';
 
@@ -13,6 +13,11 @@ export interface RecentReceiptsSidebarProps {
   onSearchChange: (value: string) => void;
   onSelect: (receiptNumber: string) => void;
   onLoadMore: () => void;
+  /** Index into the flattened receipt list that is keyboard-highlighted. */
+  highlightedIndex?: number;
+  onHighlightedIndexChange?: (index: number) => void;
+  /** Lets the view focus the search box from the Ctrl+R shortcut. */
+  searchInputRef?: React.RefObject<HTMLInputElement | null>;
   /** Renders a close button (used by the narrow-window drawer). */
   onClose?: () => void;
 }
@@ -55,8 +60,26 @@ export const RecentReceiptsSidebar: React.FC<RecentReceiptsSidebarProps> = ({
   onSearchChange,
   onSelect,
   onLoadMore,
+  highlightedIndex = -1,
+  onHighlightedIndexChange,
+  searchInputRef,
   onClose,
 }) => {
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  const indexByRef = useMemo(
+    () => new Map(receipts.map((receipt, index) => [receipt.reference_number, index])),
+    [receipts],
+  );
+
+  useEffect(() => {
+    if (highlightedIndex < 0 || !listRef.current) return;
+    const el = listRef.current.querySelector<HTMLElement>(
+      `[data-receipt-index="${highlightedIndex}"]`,
+    );
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [highlightedIndex]);
+
   const groups = useMemo(() => {
     const result: Array<{ label: string; items: RecentReceipt[] }> = [];
     for (const receipt of receipts) {
@@ -161,8 +184,29 @@ export const RecentReceiptsSidebar: React.FC<RecentReceiptsSidebarProps> = ({
             }}
           />
           <input
+            ref={searchInputRef as React.Ref<HTMLInputElement>}
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                const count = receipts.length;
+                if (count === 0) return;
+                const delta = e.key === 'ArrowDown' ? 1 : -1;
+                const next =
+                  highlightedIndex < 0
+                    ? e.key === 'ArrowDown'
+                      ? 0
+                      : count - 1
+                    : (highlightedIndex + delta + count) % count;
+                onHighlightedIndexChange?.(next);
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                if (highlightedIndex >= 0 && highlightedIndex < receipts.length) {
+                  onSelect(receipts[highlightedIndex].reference_number);
+                }
+              }
+            }}
             placeholder="Search receipt or customer…"
             aria-label="Search recent receipts"
             data-testid="recent-receipts-search"
@@ -185,6 +229,7 @@ export const RecentReceiptsSidebar: React.FC<RecentReceiptsSidebarProps> = ({
       </div>
 
       <div
+        ref={listRef}
         style={{
           flex: '1 1 auto',
           overflowY: 'auto',
@@ -239,12 +284,17 @@ export const RecentReceiptsSidebar: React.FC<RecentReceiptsSidebarProps> = ({
               </div>
               {group.items.map((receipt) => {
                 const active = receipt.reference_number === activeReference;
+                const index = indexByRef.get(receipt.reference_number) ?? -1;
+                const highlighted = index === highlightedIndex;
                 return (
                   <button
                     key={receipt.reference_number}
                     type="button"
                     onClick={() => onSelect(receipt.reference_number)}
                     data-testid={`recent-receipt-${receipt.reference_number}`}
+                    data-receipt-index={index}
+                    data-highlighted={highlighted ? 'true' : undefined}
+                    className={highlighted ? 'it-receipt-highlighted' : undefined}
                     style={{
                       display: 'flex',
                       flexDirection: 'column',
@@ -254,9 +304,18 @@ export const RecentReceiptsSidebar: React.FC<RecentReceiptsSidebarProps> = ({
                       padding: '10px 14px',
                       border: 'none',
                       borderBottom: '1px solid var(--it-border)',
-                      borderLeft: active ? '3px solid var(--amber)' : '3px solid transparent',
-                      backgroundColor: active ? 'var(--amber-tint)' : 'transparent',
-                      color: 'var(--it-text-primary)',
+                      borderLeft: highlighted
+                        ? '4px solid var(--it-selected-bar)'
+                        : active
+                          ? '3px solid var(--amber)'
+                          : '3px solid transparent',
+                      backgroundColor: highlighted
+                        ? 'var(--it-selected-bg)'
+                        : active
+                          ? 'var(--amber-tint)'
+                          : 'transparent',
+                      color: highlighted ? 'var(--it-selected-fg)' : 'var(--it-text-primary)',
+                      fontWeight: highlighted ? 700 : 400,
                       cursor: 'pointer',
                     }}
                   >
