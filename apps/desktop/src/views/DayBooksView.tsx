@@ -1169,13 +1169,24 @@ export const DayBooksView: React.FC<DayBooksViewProps> = ({ stores }) => {
     ],
   );
 
-  // Reset focused indices when view changes
+  // Reset focused indices when view changes — start on the first book automatically
   useEffect(() => {
-    setFocusedBookIndex(-1);
-  }, [activeStoreId]);
+    setFocusedBookIndex(dayBooks.length > 0 ? 0 : -1);
+  }, [activeStoreId, dayBooks.length]);
+
+  // Auto-focus the view container when books load so keyboard works immediately
+  useEffect(() => {
+    if (dayBooks.length > 0 && !selectedDayBook) {
+      viewRef.current?.focus({ preventScroll: true });
+    }
+  }, [dayBooks.length, selectedDayBook]);
 
   useEffect(() => {
     setFocusedEntryIndex(-1);
+    // Focus the view when entering detail so arrow keys work immediately
+    if (selectedDayBook) {
+      viewRef.current?.focus({ preventScroll: true });
+    }
   }, [selectedDayBook]);
 
   /** Filter day book entries by receipt number (Task E.1). */
@@ -1580,7 +1591,8 @@ export const DayBooksView: React.FC<DayBooksViewProps> = ({ stores }) => {
                 <div
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: '2fr 1fr 1fr 1fr 100px',
+                    gridTemplateColumns: 'minmax(180px,2fr) 90px 90px minmax(100px,1fr) 90px',
+                    gap: '0 8px',
                     padding: '6px 12px',
                     fontSize: 11,
                     fontWeight: 700,
@@ -1594,8 +1606,8 @@ export const DayBooksView: React.FC<DayBooksViewProps> = ({ stores }) => {
                   <span>Date</span>
                   <span style={{ textAlign: 'right' }}>Opening</span>
                   <span style={{ textAlign: 'right' }}>Closing</span>
-                  <span>Balance Sheet</span>
-                  <span style={{ textAlign: 'right' }}></span>
+                  <span style={{ paddingLeft: 4 }}>Balance Sheet</span>
+                  <span />
                 </div>
                 {dayBooks.map((db, idx) => {
                   const isFocused = idx === focusedBookIndex;
@@ -1609,7 +1621,8 @@ export const DayBooksView: React.FC<DayBooksViewProps> = ({ stores }) => {
                       onMouseEnter={() => setFocusedBookIndex(idx)}
                       style={{
                         display: 'grid',
-                        gridTemplateColumns: '2fr 1fr 1fr 1fr 100px',
+                        gridTemplateColumns: 'minmax(180px,2fr) 90px 90px minmax(100px,1fr) 90px',
+                        gap: '0 8px',
                         padding: '10px 12px',
                         fontSize: 13,
                         cursor: 'pointer',
@@ -1619,14 +1632,31 @@ export const DayBooksView: React.FC<DayBooksViewProps> = ({ stores }) => {
                           : '4px solid transparent',
                         backgroundColor: isFocused ? 'var(--it-selected-bg)' : 'transparent',
                         transition: 'background 80ms',
+                        alignItems: 'center',
                       }}
                     >
                       <span style={{ fontWeight: isFocused ? 700 : 500 }}>
                         {formatDate(db.book_date)}
                       </span>
-                      <span style={{ textAlign: 'right' }}>{db.opening_balance}</span>
-                      <span style={{ textAlign: 'right' }}>{db.closing_balance ?? '—'}</span>
-                      <span>
+                      <span
+                        style={{
+                          textAlign: 'right',
+                          fontFamily: 'var(--it-font-mono)',
+                          fontSize: 12,
+                        }}
+                      >
+                        {db.opening_balance}
+                      </span>
+                      <span
+                        style={{
+                          textAlign: 'right',
+                          fontFamily: 'var(--it-font-mono)',
+                          fontSize: 12,
+                        }}
+                      >
+                        {db.closing_balance ?? '—'}
+                      </span>
+                      <span style={{ paddingLeft: 4 }}>
                         {db.balance_sheet_generated ? (
                           <Badge status="ACTIVE" label="Generated" />
                         ) : (
