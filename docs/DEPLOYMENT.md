@@ -179,9 +179,22 @@ Database migrations are forward-only. Take a `pg_dump` before every upgrade so y
 | `BACKUP_RETENTION_DAYS` | compose | no | no | Daily dump retention |
 | `VITE_API_BASE_URL` | desktop/web build | yes for web | no | API root compiled into the client |
 | `VITE_APP_VERSION` | desktop/web/mobile build | yes | no | Displayed app version |
-| `VITE_WEB_DEVICE_ID` | web build | yes for sync | no | Registered web device ID |
-| `VITE_API_CACHE_TTL_MS` | web build | no | no | Client response cache TTL |
+| `VITE_WEB_DEVICE_ID` | web build | no | no | Web dashboard device ID (default `WEB-DASHBOARD`; auto-registered by server) |
+| `VITE_API_CACHE_TTL_MS` | web build | no | no | Client GET response cache TTL (default 10 000 ms) |
 | `VITE_DEV_DEVICE_ID` | desktop dev only | no | no | Local dev device fallback |
+| `SSE_MAX_CONNECTIONS` | API env | no | no | Maximum SSE client connections per worker (default 200) |
+| `SSE_HEARTBEAT_SECONDS` | API env | no | no | SSE heartbeat interval (default 15) |
+| `DEFAULT_LOW_STOCK_THRESHOLD` | API env | no | no | Fallback low-stock threshold when product has none set (default 5) |
+| `SEARCH_INDEX_MAX_PRODUCTS` | API env | no | no | Above this catalogue size the web uses server search (default 50 000) |
+
+## 10. Live data (SSE) in production
+
+The web dashboard connects to `GET /api/v1/events/stream` using its Bearer token. To ensure events reach the browser immediately without buffering:
+
+- **Caddy**: `Caddyfile` already sets `flush_interval -1` on the `/api/v1/events/stream` path.
+- **Nginx** (alternative proxy): add `proxy_buffering off;` for the SSE location.
+- **Multiple workers**: the server uses Postgres `LISTEN/NOTIFY` on the `inventory_events` channel for multi-worker fan-out. This requires `asyncpg` to be installed (included in the production image) and the `DATABASE_URL` to be a Postgres URL (not SQLite).
+- **Load balancers**: configure sticky sessions for SSE if your load balancer does not support HTTP/2 server push, so each client stays connected to the worker that holds its SSE queue.
 
 ## 9. Common problems
 
@@ -189,5 +202,7 @@ Database migrations are forward-only. Take a `pg_dump` before every upgrade so y
 - **API container restarts at startup** — `SECRET_KEY` still the default in `ENVIRONMENT=production`, or `DATABASE_URL`/Postgres credentials are wrong. Check `docker compose logs api`.
 - **Browser CORS errors** — add the exact origin (scheme + host + port) to `CORS_ORIGINS_RAW`; preview URLs need `CORS_ORIGIN_REGEX`.
 - **Web dashboard says no server** — `VITE_API_BASE_URL` was missing at build time; rebuild the Vercel deployment.
-- **Sync stays pending** — the device must be registered on the server with the same ID as `VITE_WEB_DEVICE_ID` (web) or the desktop device registration.
+- **Login fails "No store configured"** — no stores exist yet; run the genesis script or create a store before the first web login.
+- **SSE chip shows "Reconnecting"** — verify CORS allows the web origin, Caddy has `flush_interval -1` on the SSE path, and the Bearer token has not expired.
+- **Sync stays pending** — the desktop device is registered; web devices auto-register on first login via `VITE_WEB_DEVICE_ID`.
 - **502 from Caddy** — the API healthcheck is failing; inspect `docker compose logs api` and `/health` inside the network.

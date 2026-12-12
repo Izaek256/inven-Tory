@@ -15,6 +15,11 @@ All notable changes to invenTory are documented in this file. This project adher
 - **About.** Version, update controls, generated What's new from `CHANGELOG.md`, and the shared copyright line.
 - **Production deployment.** Production multi-stage API image, `docker-compose.prod.yml` with Caddy automatic HTTPS, Postgres healthchecks, scheduled `pg_dump` backups, CORS regex support, optional docs disablement in production, Vercel configuration for the web app, and `docs/DEPLOYMENT.md`.
 - **Environment examples and guard.** Commented `.env` examples for root, API, desktop and web, plus `scripts/check_env_examples.js` to catch un-documented `VITE_*` / API settings in CI.
+- **Web dashboard — live data.** `GET /api/v1/events/stream` delivers Server-Sent Events (stock, product, store, sync change notifications). The web dashboard connects automatically; KPI tiles, charts, activity feed and the search index update within ~1.5 s of a desktop sync push. Falls back to 15 s polling when the stream is unavailable. Header shows a Live / Reconnecting / Offline chip.
+- **Web dashboard — instant global search.** `GET /api/v1/products/search-index` returns a compact catalogue with per-store quantities in one request. The web modal loads it once, persists it to IndexedDB, and searches entirely in memory (zero network calls per keystroke). Matches substrings, partial SKUs (`9015-C` / `9015c` / `9015 c`), and handles typos (edit distance ≤ 1 for 4+ char tokens). Results are ranked, capped at 50 with Show more, and use the same coloured store-badge columns as the desktop. Opens with `/` or Ctrl+K. Search history chips (shared with the desktop via `@invenTory/ui`).
+- **Web dashboard — unified low-stock rule.** `DEFAULT_LOW_STOCK_THRESHOLD=5` (configurable). Every place that classifies stock status — API dashboard metrics, `stock-status-by-category`, the in-memory web helper, and the desktop Rust `get_dashboard_analytics` — now uses `product.low_stock_threshold ?? DEFAULT` per (store, product) pair. Products created by the desktop (which default to NULL threshold) are now correctly flagged. Low Stock tile always visible in every scope; Out of Stock tile added; per-store breakdown in the Low Stock tile footer.
+- **Web dashboard — improved server search.** `pg_trgm` extension + 8 trigram GIN indexes (migration 0009). `/products/search` now splits tokens and matches each as a substring (trigram-accelerated), with ranking and similarity-based typo fallback. The SQLite LIKE fallback is unchanged.
+- **Shared search history utils.** `loadSearchHistory`, `pushSearchHistory`, `clearSearchHistory` added to `@invenTory/ui` (canonical), removing the duplicate implementation that was in `LiveSearchPanel`.
 
 ### Changed
 
@@ -32,11 +37,21 @@ All notable changes to invenTory are documented in this file. This project adher
 ### Database
 
 - No schema changes. Runtime server URL and restore state use the existing local `kv_store` table.
+- Alembic migration `0009_add_trgm_indexes`: `pg_trgm` extension + 8 trigram GIN indexes on the products table for substring search.
+
+### Fixed
+
+- Low-stock NULL bug: products created by the desktop (threshold = NULL) were never flagged on the server or web. Fixed by using `DEFAULT_LOW_STOCK_THRESHOLD=5` as the fallback everywhere.
+- Double caching (up to 60 s stale data): removed the manual 30 s cache in `dashboardService.ts`; `apiClient.ts` now only caches GET requests (not POST); React Query manages freshness with a 10 s `staleTime`.
+- `window.location.reload()` on 401: replaced with `set401Handler` → clear token + React Query cache + show login (no reload, no outbox loss).
+- Global search missed partial words, partial SKUs and model codes: now uses trigram-accelerated substring search on the server and in-memory prefix+substring+typo matching on the client.
+- Low Stock tile hidden in the All-stores scope: now always visible with a per-store breakdown.
 
 ### Tooling
 
 - Workspace versions aligned at 1.4.1 (desktop, web, mobile, ui, shared-types, Tauri, API).
 - API version string and `/health` now report 1.4.1.
+- New settings: `DEFAULT_LOW_STOCK_THRESHOLD`, `SSE_MAX_CONNECTIONS`, `SSE_HEARTBEAT_SECONDS`, `SEARCH_INDEX_MAX_PRODUCTS` (all with safe defaults; documented in every env example).
 
 ## [1.4.0] — 2026-12-08
 
