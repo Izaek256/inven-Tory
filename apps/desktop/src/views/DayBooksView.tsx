@@ -74,21 +74,21 @@ function Kbd({ children }: { children: React.ReactNode }): React.ReactElement {
 }
 
 // ── Open a file or URL with the OS default application ───────────────────────
-// In Tauri we use the shell plugin's open() which launches the system default
-// handler (e.g. Adobe Acrobat / Edge for PDFs). In a plain browser we fall
-// back to window.open with the blob URL.
+// In Tauri we use window.__TAURI__.shell.open() (available because
+// withGlobalTauri: true in tauri.conf.json) to launch the system default
+// handler (e.g. Adobe Acrobat / Edge for PDFs). Falls back to window.open
+// with the blob URL in plain browser environments.
 async function openWithSystem(filePath: string, blobUrl?: string): Promise<void> {
   if (isTauriEnvironment()) {
     try {
-      // tauri-plugin-shell is registered in Cargo.toml and lib.rs. The JS
-      // package may not be installed, so we import it dynamically and fall
-      // back gracefully if unavailable.
-      const shellModule = (await import(
-        /* @vite-ignore */
-        '@tauri-apps/plugin-shell' as string
-      ).catch(() => null)) as { open?: (path: string) => Promise<void> } | null;
-      if (shellModule?.open) {
-        await shellModule.open(filePath);
+      // withGlobalTauri:true exposes the full Tauri API on window.__TAURI__
+      const tauri = (
+        window as Window & {
+          __TAURI__?: { shell?: { open?: (path: string) => Promise<void> } };
+        }
+      ).__TAURI__;
+      if (tauri?.shell?.open) {
+        await tauri.shell.open(filePath);
         return;
       }
     } catch {
