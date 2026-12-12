@@ -7485,6 +7485,7 @@ pub fn apply_restore_background(
 pub fn run() {
     let t_run_start = Instant::now();
     println!("[TAURI-LOG] Initializing invenTory Desktop Shell...");
+    eprintln!("[STARTUP-TIMING] run() entered at t=0ms (this line = run() start)");
 
     // ── Critical startup path ────────────────────────────────────────────────
     //
@@ -7607,6 +7608,11 @@ pub fn run() {
             t_bg_start.elapsed().as_millis()
         );
     });
+
+    eprintln!(
+        "[STARTUP-TIMING] About to call tauri::Builder at {}ms from run() start",
+        t_run_start.elapsed().as_millis()
+    );
 
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())

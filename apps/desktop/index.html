@@ -14,143 +14,31 @@
     <link rel="manifest" href="/site.webmanifest" />
     <!--
       Preconnect to Google Fonts so the connection is ready when tokens.css
-      requests it. The stylesheet itself is loaded non-blocking so a slow or
-      missing network connection does not delay the splash or React mount.
-      The app falls back to Segoe UI / system-ui (already in the token stack)
-      until the fonts arrive.
+      requests it. Avoids blocking the CSS parse on a cold DNS + TLS handshake.
     -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <!--
-      Native HTML splash screen — visible immediately when the webview parses
-      the HTML, before any JavaScript loads or executes. It uses the same colors
-      as the React SplashScreen component (tokens.css light theme: #fbfbf8 bg,
-      #ffffff card, #8a9183 border, #05080a text, #6a7166 secondary text).
-
-      React removes it by calling window.__hideSplash() once the app mounts
-      (see main.tsx). The CSS animation fades the spinner to signal life.
-      A data-theme attribute on <html> (written by ThemeProvider before first
-      paint) flips the colors to the dark palette.
+      Theme pre-hydration: apply the saved theme before first paint so there
+      is no flash of the wrong theme colour. Mirrors ThemeProvider's key.
     -->
-    <style>
-      /* ── Reset ─────────────────────────────────────────────────────── */
-      *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-
-      /* ── Splash host ───────────────────────────────────────────────── */
-      #native-splash {
-        position: fixed;
-        inset: 0;
-        z-index: 9999;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        background: #fbfbf8;
-        font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
-        transition: opacity 180ms ease;
-      }
-      #native-splash.hiding {
-        opacity: 0;
-        pointer-events: none;
-      }
-
-      /* ── Dark theme override ───────────────────────────────────────── */
-      html[data-theme='dark'] #native-splash {
-        background: #12161b;
-      }
-      html[data-theme='dark'] #native-splash-card {
-        background: #1c222a !important;
-        border-color: #2a323c !important;
-      }
-      html[data-theme='dark'] #native-splash-title {
-        color: #e8ebe4 !important;
-      }
-      html[data-theme='dark'] #native-splash-label {
-        color: #9aa394 !important;
-      }
-
-      /* ── Card ──────────────────────────────────────────────────────── */
-      #native-splash-card {
-        width: 320px;
-        background: #ffffff;
-        border: 1px solid #8a9183;
-        padding: 40px 32px;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 16px;
-      }
-
-      /* ── Logo / icon ───────────────────────────────────────────────── */
-      #native-splash-icon {
-        width: 48px;
-        height: 48px;
-      }
-
-      /* ── Brand name ────────────────────────────────────────────────── */
-      #native-splash-title {
-        font-size: 18px;
-        font-weight: 600;
-        color: #05080a;
-        letter-spacing: -0.01em;
-      }
-
-      /* ── Spinner ───────────────────────────────────────────────────── */
-      #native-splash-spinner {
-        width: 28px;
-        height: 28px;
-        border: 3px solid #d4d8cf;
-        border-top-color: #1f5b54;
-        border-radius: 50%;
-        animation: ns-spin 0.75s linear infinite;
-      }
-
-      /* ── Status label ──────────────────────────────────────────────── */
-      #native-splash-label {
-        font-size: 13px;
-        color: #6a7166;
-      }
-
-      @keyframes ns-spin {
-        to { transform: rotate(360deg); }
-      }
-    </style>
     <script>
-      // ── Theme pre-hydration ─────────────────────────────────────────
-      // Apply the saved theme BEFORE any paint so there's no flash of wrong
-      // theme. Mirrors ThemeProvider's localStorage key ('invenTory-theme').
       (function () {
         try {
           var saved = localStorage.getItem('it-theme');
-          if (saved === 'dark' || (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+          if (
+            saved === 'dark' ||
+            (!saved &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches)
+          ) {
             document.documentElement.setAttribute('data-theme', 'dark');
           }
         } catch (e) {}
       })();
-
-      // ── Splash hide helper ──────────────────────────────────────────
-      // Called by main.tsx after React mounts. Fades the native splash out,
-      // then removes it from the DOM entirely so it can't block pointer events.
-      window.__hideSplash = function () {
-        var el = document.getElementById('native-splash');
-        if (!el) return;
-        el.classList.add('hiding');
-        el.addEventListener('transitionend', function () { el.remove(); }, { once: true });
-        // Safety: remove after 400 ms even if transitionend doesn't fire.
-        setTimeout(function () { if (el.parentNode) el.remove(); }, 400);
-      };
     </script>
   </head>
   <body>
-    <!-- Native splash — shown immediately, hidden by React after mount -->
-    <div id="native-splash" aria-hidden="true" aria-label="Loading invenTory">
-      <div id="native-splash-card">
-        <img id="native-splash-icon" src="/favicon.svg" alt="" />
-        <div id="native-splash-title">inven-Tory</div>
-        <div id="native-splash-spinner"></div>
-        <div id="native-splash-label">Starting…</div>
-      </div>
-    </div>
-
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
