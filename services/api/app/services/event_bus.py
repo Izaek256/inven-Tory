@@ -165,6 +165,13 @@ async def setup_pg_listener(dsn: str) -> None:
         return
 
     try:
+        # Settings.database_url is a SQLAlchemy URL (postgresql+asyncpg://...).
+        # asyncpg.connect() wants a plain postgresql:// DSN, so strip the
+        # driver suffix from the scheme.
+        import re
+
+        dsn = re.sub(r"^(postgres(?:ql)?)\+\w+://", r"\1://", dsn)
+
         conn: asyncpg.Connection = await asyncpg.connect(dsn)
 
         async def _notifier(payload: str) -> None:
