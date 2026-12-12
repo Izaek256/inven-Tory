@@ -46,9 +46,11 @@ async def _pub_store(store_id: str) -> None:
     """Fire-and-forget SSE notification after a store write."""
     try:
         from app.services.event_bus import publish_change
+
         await publish_change("stores.changed", store_ids=[store_id])
     except Exception:  # noqa: BLE001, S110
         pass
+
 
 # ---------------------------------------------------------------------------
 # Freshness thresholds (Section 14.4)

@@ -599,6 +599,7 @@ async def push_events(
             _accepted_count = sum(1 for r in receipts if r.accepted)
             if _accepted_count > 0:
                 from app.services.event_bus import publish_change
+
                 await publish_change(
                     "sync.completed",
                     store_ids=_store_ids,
@@ -606,6 +607,7 @@ async def push_events(
                 )
             else:
                 from app.services.event_bus import publish_change
+
                 await publish_change("sync.completed", store_ids=_store_ids, product_ids=[])
 
         now = datetime.now(UTC)

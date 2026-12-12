@@ -425,9 +425,7 @@ async def test_dashboard_metrics_happy_path(
     # Low-stock: p1 is above its threshold (qty=40+10=50 >= 5), p1 OK.
     # p2 has no per-product threshold → uses DEFAULT (5); qty=2 < 5 → low_stock.
     low_ids = [r["product_id"] for r in data["low_stock"]]
-    assert p2.id in low_ids, (
-        "p2 has qty=2 and no threshold (defaults to 5) → should be low_stock"
-    )
+    assert p2.id in low_ids, "p2 has qty=2 and no threshold (defaults to 5) → should be low_stock"
     assert p1.id not in low_ids, "p1 has qty=40+10=50 (>= threshold 5) → should be in_stock"
 
     # Cross-store: p1 is in two stores; p2 only in one.

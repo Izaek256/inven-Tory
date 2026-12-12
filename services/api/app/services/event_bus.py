@@ -27,6 +27,7 @@ Events are small invalidation hints, not data:
 Event types: stock.changed  transactions.changed  products.changed
              stores.changed  sync.completed
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -131,6 +132,7 @@ async def publish_change(
     if _pg_notifier is not None:
         try:
             import json
+
             await _pg_notifier(json.dumps(event))
         except Exception as exc:  # noqa: BLE001
             logger.debug("PG NOTIFY failed (non-fatal): %s", exc)

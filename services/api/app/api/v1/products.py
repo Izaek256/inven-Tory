@@ -46,9 +46,11 @@ async def _pub_product(product_id: str) -> None:
     """Fire-and-forget SSE notification after a product write."""
     try:
         from app.services.event_bus import publish_change
+
         await publish_change("products.changed", product_ids=[product_id])
     except Exception:  # noqa: BLE001, S110
         pass  # SSE is best-effort; never fail a write endpoint because of it
+
 
 # ---------------------------------------------------------------------------
 # Response schemas
@@ -219,9 +221,7 @@ async def get_search_index(
 
     # Compute the version hash from the latest product updated_at
     version_row = (
-        await db.execute(
-            select(func.max(Product.updated_at)).where(Product.is_active.is_(True))
-        )
+        await db.execute(select(func.max(Product.updated_at)).where(Product.is_active.is_(True)))
     ).scalar_one_or_none()
     version_ts = version_row.isoformat() if version_row else "empty"
     etag = f'"{md5(version_ts.encode()).hexdigest()}"'
@@ -229,9 +229,7 @@ async def get_search_index(
     # Fetch all stores
     stores_rows = (await db.execute(select(Store).order_by(Store.name))).scalars().all()
     stores = [
-        SearchIndexStore(id=s.id, code=s.code, name=s.name)
-        for s in stores_rows
-        if s.is_active
+        SearchIndexStore(id=s.id, code=s.code, name=s.name) for s in stores_rows if s.is_active
     ]
     store_ids = [s.id for s in stores]
 
@@ -251,9 +249,7 @@ async def get_search_index(
     DELTA_MAX = 500
     if since_dt is not None:
         changed_count_row = (
-            await db.execute(
-                select(func.count(Product.id)).where(Product.updated_at > since_dt)
-            )
+            await db.execute(select(func.count(Product.id)).where(Product.updated_at > since_dt))
         ).scalar_one()
         if int(changed_count_row) <= DELTA_MAX:
             is_delta = True
@@ -271,11 +267,7 @@ async def get_search_index(
             is_delta = False
 
     if not is_delta:
-        products_stmt = (
-            select(Product)
-            .where(Product.is_active.is_(True))
-            .order_by(Product.name)
-        )
+        products_stmt = select(Product).where(Product.is_active.is_(True)).order_by(Product.name)
 
     result = await db.execute(products_stmt)
     products_list: list[Product] = list(result.scalars().all())
@@ -284,18 +276,15 @@ async def get_search_index(
     # Single aggregate query for all AVAILABLE balances — no N+1
     qty_map: dict[str, dict[str, int]] = {}  # product_id → {store_id: qty}
     if product_ids and store_ids:
-        sb_stmt = (
-            select(
-                StockBalance.product_id,
-                StockBalance.store_id,
-                StockBalance.quantity,
-            )
-            .where(
-                and_(
-                    StockBalance.product_id.in_(product_ids),
-                    StockBalance.store_id.in_(store_ids),
-                    StockBalance.stock_bucket == "AVAILABLE",
-                )
+        sb_stmt = select(
+            StockBalance.product_id,
+            StockBalance.store_id,
+            StockBalance.quantity,
+        ).where(
+            and_(
+                StockBalance.product_id.in_(product_ids),
+                StockBalance.store_id.in_(store_ids),
+                StockBalance.stock_bucket == "AVAILABLE",
             )
         )
         for row in (await db.execute(sb_stmt)).all():
@@ -800,9 +789,9 @@ async def search_products(
                         func.lower(func.coalesce(Product.barcode, "")).like(pat),
                         func.lower(func.coalesce(Product.alternate_names, "")).like(pat),
                         # Normalised SKU match
-                        func.lower(
-                            func.regexp_replace(Product.sku, "[^a-zA-Z0-9]", "", "g")
-                        ).like(norm_pat),
+                        func.lower(func.regexp_replace(Product.sku, "[^a-zA-Z0-9]", "", "g")).like(
+                            norm_pat
+                        ),
                     )
                     token_clauses.append(col_clause)
 
@@ -810,14 +799,12 @@ async def search_products(
 
             # Ranking expression: exact SKU = 100, SKU prefix = 50, name prefix = 20, else 1
             q_lower = q.strip().lower()
-            ranking = (
-                case(
-                    (func.lower(Product.sku) == q_lower, 100),
-                    (func.lower(func.coalesce(Product.barcode, "")) == q_lower, 100),
-                    (func.lower(Product.sku).like(f"{q_lower}%"), 50),
-                    (func.lower(Product.name).like(f"{q_lower}%"), 20),
-                    else_=1,
-                )
+            ranking = case(
+                (func.lower(Product.sku) == q_lower, 100),
+                (func.lower(func.coalesce(Product.barcode, "")) == q_lower, 100),
+                (func.lower(Product.sku).like(f"{q_lower}%"), 50),
+                (func.lower(Product.name).like(f"{q_lower}%"), 20),
+                else_=1,
             )
 
             if tokens:

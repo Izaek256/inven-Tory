@@ -95,8 +95,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Start Postgres LISTEN/NOTIFY for multi-worker SSE fan-out
     if not settings.database_url.startswith("sqlite"):
         import os as _os
+
         if "PYTEST_CURRENT_TEST" not in _os.environ:
             from app.services.event_bus import setup_pg_listener
+
             await setup_pg_listener(settings.database_url)
 
     yield

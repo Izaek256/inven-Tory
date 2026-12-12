@@ -20,6 +20,7 @@ GET /api/v1/events/stream
     - The client disconnects (detected via the disconnect signal)
     - SSE_MAX_CONNECTIONS is reached (HTTP 503)
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -27,11 +28,10 @@ import json
 import logging
 from collections.abc import AsyncGenerator
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_db
+from app.api.deps import get_current_user
 from app.core.config import settings
 from app.models.user import User
 from app.services.event_bus import subscribe, unsubscribe
@@ -75,7 +75,7 @@ async def _event_stream(
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=heartbeat_seconds)
                 yield _sse_line(event["type"], json.dumps(event), event["id"])
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 yield _heartbeat()
     except asyncio.CancelledError:
         pass

@@ -403,11 +403,14 @@ async def dashboard_metrics(
                 Store.code.label("s_code"),
                 Store.name.label("s_name"),
             )
-            .join(StockBalance, and_(
-                StockBalance.product_id == Product.id,
-                StockBalance.stock_bucket == "AVAILABLE",
-                StockBalance.store_id == store_id,
-            ))
+            .join(
+                StockBalance,
+                and_(
+                    StockBalance.product_id == Product.id,
+                    StockBalance.stock_bucket == "AVAILABLE",
+                    StockBalance.store_id == store_id,
+                ),
+            )
             .join(Store, Store.id == StockBalance.store_id)
             .order_by(StockBalance.quantity)
         )
@@ -421,10 +424,13 @@ async def dashboard_metrics(
                 Store.code.label("s_code"),
                 Store.name.label("s_name"),
             )
-            .join(StockBalance, and_(
-                StockBalance.product_id == Product.id,
-                StockBalance.stock_bucket == "AVAILABLE",
-            ))
+            .join(
+                StockBalance,
+                and_(
+                    StockBalance.product_id == Product.id,
+                    StockBalance.stock_bucket == "AVAILABLE",
+                ),
+            )
             .join(Store, Store.id == StockBalance.store_id)
             .order_by(StockBalance.quantity)
         )
