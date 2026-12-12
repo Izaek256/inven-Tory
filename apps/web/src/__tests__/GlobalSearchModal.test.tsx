@@ -97,7 +97,7 @@ const STORES = [
   { id: 's2', code: 'DEPOT', name: 'Depot' },
 ];
 
-function wrapper({ children }: { children: React.ReactNode }) {
+function wrapper({ children }: { children: React.ReactNode }): React.ReactElement {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
 }

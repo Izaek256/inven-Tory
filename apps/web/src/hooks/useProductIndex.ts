@@ -17,6 +17,7 @@
  * - staleTime: 60 s (React Query default override)
  */
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import type { UseQueryResult } from '@tanstack/react-query';
 import { get as idbGet, set as idbSet } from 'idb-keyval';
 import { getToken } from '../services/apiClient';
 
@@ -120,7 +121,9 @@ export function applyDelta(base: ProductIndex, delta: ProductIndex): ProductInde
   };
 }
 
-export function useProductIndex() {
+export function useProductIndex(): UseQueryResult<ProductIndex, Error> & {
+  patchIndex: (eventVersion?: string) => Promise<void>;
+} {
   const queryClient = useQueryClient();
 
   const query = useQuery<ProductIndex>({
