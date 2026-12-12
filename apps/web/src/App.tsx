@@ -213,6 +213,22 @@ function App(): React.ReactElement {
     };
   }, []);
 
+  // Global search keyboard shortcuts: "/" (when not in a field) or Ctrl+K
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const handleKeyDown = (e: KeyboardEvent): void => {
+      const tag = (e.target as HTMLElement).tagName;
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
+      if (e.isComposing) return;
+      if (e.key === '/' || (e.ctrlKey && e.key === 'k')) {
+        e.preventDefault();
+        setGlobalSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isAuthenticated]);
+
   const fetchMe = useCallback(async (): Promise<void> => {
     try {
       const token = getToken();

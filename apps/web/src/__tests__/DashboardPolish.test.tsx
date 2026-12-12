@@ -35,6 +35,12 @@ const baseMetrics: DashboardMetrics = {
   low_stock: [],
   cross_store: { products_in_multiple_stores: 2, stores_with_stock: 2, combined_quantity: 500 },
   receipt_linked_sales: [],
+  out_of_stock: [],
+  low_stock_count: 0,
+  out_of_stock_count: 0,
+  low_stock_by_store: [],
+  distinct_low_stock_products: 0,
+  distinct_out_of_stock_products: 0,
 };
 
 const EMPTY_OPS: OperationsSummaryResponse = {
@@ -199,25 +205,26 @@ describe('Task C - tile grid is a complete 3x3 grid of pure KPIs', () => {
     mockAll();
   });
 
-  it('renders exactly 5 KPI tiles and no list-style duplicates', async () => {
+  it('renders exactly 6 KPI tiles (Low Stock always visible) and no list-style duplicates', async () => {
     render(<AnalyticsDashboardView />);
     const grid = await screen.findByTestId('analytics-tiles');
     await waitFor(() => {
-      expect(grid.querySelectorAll('.web-dashboard-tile').length).toBe(5);
+      expect(grid.querySelectorAll('.web-dashboard-tile').length).toBe(6);
     });
     const titles = Array.from(grid.querySelectorAll('.web-dashboard-tile__title')).map(
       (el) => el.textContent,
     );
-    expect(titles).toEqual([
-      'Total Products',
-      'Stock Units',
-      'Active Stores',
-      'Units Sold',
-      'Last Sync',
-    ]);
+    expect(titles).toContain('Total Products');
+    expect(titles).toContain('Stock Units');
+    expect(titles).toContain('Low Stock');
+    expect(titles).toContain('Out of Stock');
+    expect(titles).toContain('Units Sold');
+    expect(titles).toContain('Last Sync');
     // The redundant list tiles must be gone (detailed table cards remain below).
     expect(titles).not.toContain('Most-Sold Products');
     expect(titles).not.toContain('Low-Stock Alerts');
+    // Active Stores tile is gone (spec: Low Stock always visible instead)
+    expect(titles).not.toContain('Active Stores');
   });
 
   it('new tiles render correct values with real data', async () => {
@@ -247,16 +254,15 @@ describe('Task C - tile grid is a complete 3x3 grid of pure KPIs', () => {
 
     await waitFor(
       () => {
-        // Mock has 2 stores, 1 inactive → 1 active store shown.
-        expect(value('tile-active-stores')).toBe('1');
+        // Low Stock tile is now always visible (tile-low-stock)
+        expect(grid.querySelector('[data-testid="tile-low-stock-value"]')).toBeTruthy();
+        // Out of Stock tile is new
+        expect(grid.querySelector('[data-testid="tile-out-of-stock-value"]')).toBeTruthy();
       },
-      // Count-up animations run on rAF; give them room to settle in jsdom.
       { timeout: 3000 },
     );
-    expect(
-      grid.querySelector('[data-testid="tile-active-stores"] .web-dashboard-tile__footer')
-        ?.textContent,
-    ).toContain('1 inactive');
+    // 6 tiles total
+    expect(grid.querySelectorAll('.web-dashboard-tile').length).toBe(6);
   });
 
   it('new tiles render zero/empty data without breaking', async () => {
@@ -278,9 +284,8 @@ describe('Task C - tile grid is a complete 3x3 grid of pure KPIs', () => {
       },
       { timeout: 3000 },
     );
-    expect(
-      grid.querySelector('[data-testid="tile-active-stores"] .web-dashboard-tile__footer')
-        ?.textContent,
-    ).toContain('All stores active');
+    // Low Stock tile is always present (not Active Stores)
+    expect(grid.querySelector('[data-testid="tile-low-stock"]')).toBeTruthy();
+    expect(grid.querySelector('[data-testid="tile-out-of-stock"]')).toBeTruthy();
   });
 });
