@@ -52,8 +52,7 @@ import {
 } from '../services/tauriDataService';
 import { useUpdater } from '../context/UpdaterContext';
 import { COPYRIGHT } from '../constants/legal';
-import { latestReleases } from '../utils/changelog';
-import changelogRaw from '../../../../CHANGELOG.md?raw';
+import { useGitHubReleases } from '../hooks/useGitHubReleases';
 import { ServerSection } from './settings/ServerSection';
 
 interface SettingsViewProps {
@@ -123,7 +122,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ currentUser, onLogou
   const isDark = theme === 'dark';
   const [section, setSection] = useState<SettingsSection>('general');
   const sectionRefs = React.useRef<Partial<Record<SettingsSection, HTMLButtonElement | null>>>({});
-  const releaseNotes = latestReleases(changelogRaw, 3);
+  const {
+    releases: ghReleases,
+    fetchState: ghFetchState,
+    updateAvailable: ghUpdateAvailable,
+    latestVersion: ghLatestVersion,
+  } = useGitHubReleases(appVersion);
 
   const fetchStores = useCallback(async () => {
     setStoresLoading(true);
@@ -1067,6 +1071,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ currentUser, onLogou
 
           {section === 'about' && (
             <>
+              {/* ── System information row ── */}
               <div
                 className="sheet"
                 style={{ marginTop: 16, display: 'flex', gap: 14, alignItems: 'center' }}
@@ -1085,39 +1090,146 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ currentUser, onLogou
                 >
                   <RefreshCw size={16} color="var(--it-text-secondary)" />
                 </div>
-                <div>
+                <div style={{ flex: 1 }}>
                   <h3 style={{ fontSize: 14, fontWeight: 600, margin: 0 }}>System Information</h3>
                   <p style={{ fontSize: 13, color: 'var(--it-text-secondary)', margin: '2px 0 0' }}>
                     invenTory v{appVersion} — Desktop app. Works offline; your data stays on this
                     device.
                   </p>
+                  {/* Show when GitHub reports a newer version exists */}
+                  {ghUpdateAvailable && ghLatestVersion && (
+                    <p
+                      style={{
+                        fontSize: 12,
+                        color: 'var(--amber-ink)',
+                        margin: '4px 0 0',
+                        display: 'flex',
+                        gap: 5,
+                        alignItems: 'center',
+                      }}
+                    >
+                      <AlertTriangle size={12} />
+                      Version {ghLatestVersion} is available on GitHub. Use &ldquo;Check for
+                      updates&rdquo; above to install it.
+                    </p>
+                  )}
                 </div>
               </div>
 
+              {/* ── What's new — dynamic from GitHub, falls back to CHANGELOG ── */}
               <div className="sheet" style={{ marginTop: 16 }} data-testid="whats-new">
-                <h2 style={{ fontSize: 15, fontWeight: 600, margin: 0 }}>What&apos;s new</h2>
-                {releaseNotes.length === 0 ? (
-                  <p style={{ fontSize: 13, color: 'var(--it-text-secondary)', marginTop: 6 }}>
-                    Release notes are not available in this build.
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'baseline',
+                    gap: 8,
+                    marginBottom: 2,
+                  }}
+                >
+                  <h2 style={{ fontSize: 15, fontWeight: 600, margin: 0 }}>What&apos;s new</h2>
+                  <span
+                    style={{
+                      fontSize: 11,
+                      color: 'var(--it-text-secondary)',
+                      fontStyle: 'italic',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {ghFetchState === 'loading' && 'Loading from GitHub…'}
+                    {ghFetchState === 'offline' && 'Offline — showing local changelog'}
+                    {ghFetchState === 'rate-limited' &&
+                      'GitHub rate-limited — showing local changelog'}
+                    {ghFetchState === 'error' && 'Could not reach GitHub — showing local changelog'}
+                    {ghFetchState === 'done' && 'From GitHub releases'}
+                  </span>
+                </div>
+
+                {ghFetchState === 'loading' ? (
+                  <p style={{ fontSize: 13, color: 'var(--it-text-secondary)', marginTop: 10 }}>
+                    Fetching release notes…
+                  </p>
+                ) : ghReleases.length === 0 ? (
+                  <p style={{ fontSize: 13, color: 'var(--it-text-secondary)', marginTop: 10 }}>
+                    Release notes are not available.
                   </p>
                 ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 14, marginTop: 10 }}>
-                    {releaseNotes.map((release) => (
-                      <div key={release.version}>
-                        <div style={{ fontSize: 13, fontWeight: 700 }}>
-                          v{release.version}
-                          {release.date ? ` — ${release.date}` : ''}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 10 }}>
+                    {ghReleases.map((release) => (
+                      <div
+                        key={release.version}
+                        style={
+                          release.isCurrent
+                            ? {
+                                border: '1px solid var(--it-selected-bar)',
+                                borderLeft: '4px solid var(--it-selected-bar)',
+                                padding: '8px 12px',
+                                background: 'var(--it-selected-bg)',
+                              }
+                            : undefined
+                        }
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <span style={{ fontSize: 13, fontWeight: 700 }}>
+                            v{release.version}
+                            {release.date ? ` — ${release.date}` : ''}
+                          </span>
+                          {release.isCurrent && (
+                            <span
+                              style={{
+                                fontSize: 10,
+                                fontWeight: 700,
+                                background: 'var(--it-selected-bar)',
+                                color: '#fff',
+                                padding: '1px 6px',
+                                borderRadius: 2,
+                                textTransform: 'uppercase',
+                                letterSpacing: '0.04em',
+                              }}
+                            >
+                              Installed
+                            </span>
+                          )}
+                          {release.fromGitHub && release.githubUrl && (
+                            <a
+                              href={release.githubUrl}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              style={{ fontSize: 11, color: 'var(--it-text-secondary)' }}
+                            >
+                              View on GitHub ↗
+                            </a>
+                          )}
                         </div>
-                        {release.sections.map((group) => (
-                          <div key={group.heading} style={{ marginTop: 4 }}>
-                            <div style={{ fontSize: 12, fontWeight: 600 }}>{group.heading}</div>
-                            <ul style={{ margin: '2px 0 0 18px', fontSize: 12 }}>
-                              {group.items.map((item, index) => (
-                                <li key={index}>{item}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        ))}
+                        {release.sections.length === 0 ? (
+                          <p
+                            style={{
+                              fontSize: 12,
+                              color: 'var(--it-text-secondary)',
+                              margin: '4px 0 0',
+                            }}
+                          >
+                            No detailed notes for this release.
+                          </p>
+                        ) : (
+                          release.sections.map((group) => (
+                            <div key={group.heading} style={{ marginTop: 6 }}>
+                              <div style={{ fontSize: 12, fontWeight: 600 }}>{group.heading}</div>
+                              <ul style={{ margin: '2px 0 0 18px', fontSize: 12, lineHeight: 1.5 }}>
+                                {group.items.map((item, index) => (
+                                  <li key={index}>{item}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          ))
+                        )}
                       </div>
                     ))}
                   </div>

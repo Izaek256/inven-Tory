@@ -7483,57 +7483,130 @@ pub fn apply_restore_background(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let t_run_start = Instant::now();
     println!("[TAURI-LOG] Initializing invenTory Desktop Shell...");
 
-    // Initialize local database schema (create tables if they don't exist)
+    // ── Critical startup path ────────────────────────────────────────────────
+    //
+    // Only schema creation runs here, before tauri::Builder::default().run().
+    // This is a no-op on databases that already have the tables (IF NOT EXISTS
+    // guards mean SQLite returns immediately) and takes < 5 ms on a fresh
+    // install on any modern disk.
+    //
+    // Expensive one-time work (FTS index build/repair, stock-snapshot backfill,
+    // schema-revision stamping) is deferred to a background thread that fires
+    // after Tauri starts so the webview and splash screen appear immediately.
     if let Ok(db_path) = get_db_path().into_os_string().into_string() {
+        let t_open = Instant::now();
         if let Ok(conn) = Connection::open(&db_path) {
-            // Persistent WAL mode: better concurrent read/write behaviour than
-            // the default rollback journal and avoids SQLITE_BUSY during sync.
-            // Set once here; the mode is stored in the database file itself so
-            // every later Connection::open inherits it automatically.
+            eprintln!(
+                "[STARTUP-TIMING] DB open took {}ms",
+                t_open.elapsed().as_millis()
+            );
+
+            // Persistent WAL mode.  Set once; stored in the database file itself.
             let _ = conn.pragma_update(None, "journal_mode", "WAL");
             let _ = conn.pragma_update(None, "busy_timeout", 5000);
 
-            // Materialise the local schema on first launch. This used to be
-            // deferred to the first command that needed a table, which meant
-            // a fresh install started up against an empty database and logged
-            // failures for every other startup step below.
+            // ── Core schema (critical, fast) ────────────────────────────────
+            let t_schema = Instant::now();
             if let Err(e) = commands::ensure_schema_tables(&conn) {
                 eprintln!("[TAURI-LOG] Warning: Failed to initialize local schema: {}", e);
             }
+            eprintln!(
+                "[STARTUP-TIMING] ensure_schema_tables took {}ms",
+                t_schema.elapsed().as_millis()
+            );
 
+            // ── Day-books tables (critical, fast) ───────────────────────────
+            let t_daybooks = Instant::now();
             if let Err(e) = ensure_day_books_tables(&conn) {
                 eprintln!("[TAURI-LOG] Warning: Failed to initialize day_books tables: {}", e);
             }
+            eprintln!(
+                "[STARTUP-TIMING] ensure_day_books_tables took {}ms",
+                t_daybooks.elapsed().as_millis()
+            );
 
-            // Backfill today's materialized stock snapshot so analytics have a
-            // same-day anchor on databases created before the snapshot existed.
-            if let Err(e) = commands::backfill_daily_stock_snapshot(&conn) {
-                eprintln!("[TAURI-LOG] Warning: Failed to backfill daily stock snapshot: {}", e);
-            }
-
-            // Build/repair the FTS5 product index ONCE here, at startup —
-            // never inside the per-keystroke search command. While triggers
-            // were broken this ran a full index REBUILD under the global DB
-            // mutex on every keystroke, freezing the window during fast typing.
-            let t_fts = Instant::now();
-            if let Err(e) = commands::ensure_products_fts(&conn) {
-                eprintln!("[TAURI-LOG] Warning: Failed to ensure products_fts: {}", e);
-            } else {
-                eprintln!(
-                    "[SEARCH-TIMING] ensure_products_fts (startup) took {}ms",
-                    t_fts.elapsed().as_millis()
-                );
-            }
-
-            // The schema now matches the canonical migration chain; record the
-            // revision so Alembic does not try to replay 0001-0008 over it.
-            if let Err(e) = commands::stamp_canonical_revision(&conn) {
-                eprintln!("[TAURI-LOG] Warning: Failed to stamp schema revision: {}", e);
-            }
+            eprintln!(
+                "[STARTUP-TIMING] Critical DB init done, total so far {}ms",
+                t_run_start.elapsed().as_millis()
+            );
         }
     }
+
+    // ── Deferred background init ──────────────────────────────────────────────
+    //
+    // Backfill, FTS build/repair and schema-version stamping run here on a
+    // dedicated thread so they never delay the webview from loading.
+    //
+    // Safety:
+    //  - This thread opens its own Connection (never the shared DB_CONN pool),
+    //    so it cannot deadlock with commands that use get_conn().
+    //  - WAL mode allows one writer plus many concurrent readers, so this
+    //    background writer coexists with live read commands.
+    //  - search_products_fts5 falls back to a LIKE scan if products_fts is
+    //    absent or not yet built — correctness is maintained throughout.
+    //  - backfill_daily_stock_snapshot uses INSERT OR IGNORE, so running it
+    //    after startup is idempotent.
+    //  - stamp_canonical_revision uses IF NOT EXISTS / INSERT OR IGNORE, also
+    //    idempotent.
+    std::thread::spawn(|| {
+        let t_bg_start = Instant::now();
+        eprintln!("[STARTUP-BG] Background init thread started");
+
+        let db_path = match get_db_path().into_os_string().into_string() {
+            Ok(p) => p,
+            Err(_) => {
+                eprintln!("[STARTUP-BG] Could not get DB path string — skipping deferred init");
+                return;
+            }
+        };
+
+        let conn = match Connection::open(&db_path) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("[STARTUP-BG] Could not open DB for deferred init: {}", e);
+                return;
+            }
+        };
+        let _ = conn.pragma_update(None, "busy_timeout", 5000);
+
+        // Backfill today's materialized stock snapshot.
+        let t_snap = Instant::now();
+        if let Err(e) = commands::backfill_daily_stock_snapshot(&conn) {
+            eprintln!("[STARTUP-BG] Warning: backfill_daily_stock_snapshot: {}", e);
+        }
+        eprintln!(
+            "[STARTUP-TIMING] backfill_daily_stock_snapshot (bg) took {}ms",
+            t_snap.elapsed().as_millis()
+        );
+
+        // Build/repair the FTS5 product index.  Runs ONCE here; never per-keystroke.
+        let t_fts = Instant::now();
+        if let Err(e) = commands::ensure_products_fts(&conn) {
+            eprintln!("[STARTUP-BG] Warning: ensure_products_fts: {}", e);
+        }
+        eprintln!(
+            "[STARTUP-TIMING] ensure_products_fts (bg) took {}ms",
+            t_fts.elapsed().as_millis()
+        );
+
+        // Stamp the canonical Alembic revision.
+        let t_stamp = Instant::now();
+        if let Err(e) = commands::stamp_canonical_revision(&conn) {
+            eprintln!("[STARTUP-BG] Warning: stamp_canonical_revision: {}", e);
+        }
+        eprintln!(
+            "[STARTUP-TIMING] stamp_canonical_revision (bg) took {}ms",
+            t_stamp.elapsed().as_millis()
+        );
+
+        eprintln!(
+            "[STARTUP-TIMING] Background init done, total bg time {}ms",
+            t_bg_start.elapsed().as_millis()
+        );
+    });
 
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
