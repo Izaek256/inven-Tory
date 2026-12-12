@@ -1,40 +1,5 @@
 import React from 'react';
-
-const HISTORY_KEY = 'it-search-history';
-const MAX_HISTORY = 10;
-
-export function loadSearchHistory(): string[] {
-  try {
-    const stored = localStorage.getItem(HISTORY_KEY);
-    return stored ? JSON.parse(stored) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveHistory(items: string[]): void {
-  try {
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(items.slice(0, MAX_HISTORY)));
-  } catch {
-    // ignore
-  }
-}
-
-export function pushSearchHistory(term: string): string[] {
-  const trimmed = term.trim();
-  if (!trimmed) return loadSearchHistory();
-  const next = [trimmed, ...loadSearchHistory().filter((t) => t !== trimmed)];
-  saveHistory(next);
-  return next;
-}
-
-export function clearSearchHistory(): void {
-  try {
-    localStorage.removeItem(HISTORY_KEY);
-  } catch {
-    // ignore
-  }
-}
+import { loadSearchHistory, pushSearchHistory, clearSearchHistory } from '../utils/searchHistory';
 
 export interface SearchResultItem {
   id: string;
