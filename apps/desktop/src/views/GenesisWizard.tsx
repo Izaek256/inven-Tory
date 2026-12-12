@@ -494,7 +494,7 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
               padding: '2px 6px',
             }}
           >
-            v1.4.0
+            v1.4.1
           </span>
         </div>
         <div style={{ flex: 1 }} />

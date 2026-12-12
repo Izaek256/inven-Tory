@@ -1,6 +1,6 @@
 {
   "name": "@invenTory/mobile",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "description": "invenTory read-only mobile companion — React + TypeScript (FR-MOBILE)",
   "scripts": {
