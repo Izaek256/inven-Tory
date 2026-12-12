@@ -199,6 +199,12 @@ export function AnalyticsDashboardView({
     low_stock: [],
     cross_store: { products_in_multiple_stores: 0, stores_with_stock: 0, combined_quantity: 0 },
     receipt_linked_sales: [],
+    out_of_stock: [],
+    low_stock_count: 0,
+    out_of_stock_count: 0,
+    low_stock_by_store: [],
+    distinct_low_stock_products: 0,
+    distinct_out_of_stock_products: 0,
   };
 
   const deltasMap = useMemo(() => {
@@ -224,7 +230,7 @@ export function AnalyticsDashboardView({
   const inactiveStoreCount = normalizedStores.length - activeStoreCount;
   const unitsSoldDelta = getDelta('Units Sold');
   const unitsSoldValue = unitsSoldDelta ? unitsSoldDelta.current_value : null;
-  const lowStockCount = m.low_stock.length;
+  const lowStockCount = metrics?.low_stock_count ?? m.low_stock.length;
   const lowStockLoading = metricsQuery.isPending && !metrics;
 
   // Filter recent activity when store tab active (client-side)
@@ -411,51 +417,70 @@ export function AnalyticsDashboardView({
           testId="tile-total-stock-units"
         />
 
-        {/* Third tile switches per spec: Active Stores globally, Low Stock when store tab active */}
-        {activeStoreId ? (
-          <DashboardTile
-            title="Low Stock Items"
-            numericValue={lowStockLoading ? undefined : lowStockCount}
-            icon={AlertTriangle}
-            accent="var(--it-red)"
-            animDelay={80}
-            loading={lowStockLoading}
-            delta={
-              getDelta('Low Stock Items') // may not exist, fallback
-                ? { label: getDelta('Low Stock Items')!.period_label, positive: false }
-                : undefined
-            }
-            footer={
-              <span style={{ color: 'var(--it-red-text)' }}>
-                {lowStockLoading
-                  ? 'Loading...'
-                  : lowStockCount > 0
+        {/* Third tile: Low Stock — always visible in every scope (spec requirement) */}
+        <DashboardTile
+          title="Low Stock"
+          numericValue={lowStockLoading ? undefined : (metrics?.low_stock_count ?? lowStockCount)}
+          icon={AlertTriangle}
+          accent="var(--it-orange)"
+          animDelay={80}
+          loading={lowStockLoading}
+          delta={
+            getDelta('Low Stock Items')
+              ? { label: getDelta('Low Stock Items')!.period_label, positive: false }
+              : undefined
+          }
+          footer={
+            <span
+              style={{
+                color: lowStockCount > 0 ? 'var(--it-orange-text, var(--it-orange))' : undefined,
+              }}
+            >
+              {lowStockLoading
+                ? 'Loading...'
+                : lowStockCount > 0
+                  ? activeStoreId
                     ? `${lowStockCount} need attention`
-                    : 'All good'}
-              </span>
-            }
-            testId="tile-low-stock"
-          />
-        ) : (
-          <DashboardTile
-            title="Active Stores"
-            numericValue={normalizedStores.length ? activeStoreCount : 2}
-            icon={Store}
-            accent="var(--it-purple)"
-            animDelay={80}
-            loading={loading || storesQuery.isPending}
-            footer={
-              <span>
-                {storesQuery.error?.message
-                  ? 'Store list unavailable'
-                  : inactiveStoreCount > 0
-                    ? `${inactiveStoreCount} inactive`
-                    : 'All stores active'}
-              </span>
-            }
-            testId="tile-active-stores"
-          />
-        )}
+                    : (() => {
+                        const byStore = metrics?.low_stock_by_store ?? [];
+                        if (byStore.length === 0) return `${lowStockCount} items`;
+                        return (
+                          byStore
+                            .filter((s) => s.low_stock_count > 0)
+                            .slice(0, 3)
+                            .map((s) => `${s.store_code} ${s.low_stock_count}`)
+                            .join(' · ') || `${lowStockCount} items`
+                        );
+                      })()
+                  : 'All good'}
+            </span>
+          }
+          testId="tile-low-stock"
+        />
+
+        {/* Fourth tile: Out of Stock */}
+        <DashboardTile
+          title="Out of Stock"
+          numericValue={lowStockLoading ? undefined : (metrics?.out_of_stock_count ?? 0)}
+          icon={Package}
+          accent="var(--it-red)"
+          animDelay={100}
+          loading={lowStockLoading}
+          footer={
+            <span
+              style={{
+                color: (metrics?.out_of_stock_count ?? 0) > 0 ? 'var(--it-red-text)' : undefined,
+              }}
+            >
+              {lowStockLoading
+                ? 'Loading...'
+                : (metrics?.out_of_stock_count ?? 0) > 0
+                  ? `${metrics?.distinct_out_of_stock_products ?? metrics?.out_of_stock_count ?? 0} products`
+                  : 'None'}
+            </span>
+          }
+          testId="tile-out-of-stock"
+        />
 
         <DashboardTile
           title="Units Sold"
