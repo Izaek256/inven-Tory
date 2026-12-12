@@ -34,3 +34,47 @@ export function productStockStatus(
 ): StockStatus {
   return stockStatus(qty, effectiveThreshold(productThreshold));
 }
+
+/**
+ * Product-level status for the Products view.
+ *
+ * Rule:
+ * - Store scope selected: that store's status for the product.
+ * - All stores: Out if total quantity across all stores is <= 0;
+ *   otherwise Low if ANY tracked store is low or out; otherwise In stock.
+ *
+ * A store is "tracked" if the quantities map has an entry for it (qty may be 0).
+ */
+export function productLevelStatus(
+  quantities: Record<string, number>,
+  productThreshold: number | null | undefined,
+  storeScope: string | null,
+): StockStatus {
+  const threshold = effectiveThreshold(productThreshold);
+
+  // Single store scope: use that store's status
+  if (storeScope) {
+    const qty = quantities[storeScope] ?? 0;
+    return stockStatus(qty, threshold);
+  }
+
+  // All stores: aggregate across all tracked stores
+  const storeIds = Object.keys(quantities);
+  if (storeIds.length === 0) {
+    // No tracked stores — treat as out of stock
+    return 'out_of_stock';
+  }
+
+  const totalQty = storeIds.reduce((sum, sid) => sum + (quantities[sid] ?? 0), 0);
+
+  // Out if total is 0 or negative
+  if (totalQty <= 0) return 'out_of_stock';
+
+  // Low if ANY tracked store is low or out
+  for (const sid of storeIds) {
+    const qty = quantities[sid] ?? 0;
+    if (stockStatus(qty, threshold) !== 'in_stock') return 'low_stock';
+  }
+
+  return 'in_stock';
+}

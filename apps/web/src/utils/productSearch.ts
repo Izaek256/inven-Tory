@@ -13,7 +13,12 @@
  */
 
 import type { SearchIndexProduct } from '../hooks/useProductIndex';
-import { effectiveThreshold, stockStatus, type StockStatus } from './stockStatus';
+import {
+  effectiveThreshold,
+  stockStatus,
+  productLevelStatus,
+  type StockStatus,
+} from './stockStatus';
 
 /** Pre-computed lowercase haystack per product — built once, searched cheaply. */
 export interface ProductHaystack {
@@ -182,4 +187,12 @@ export function searchProducts(
 export function productStatus(product: SearchIndexProduct, storeId: string): StockStatus {
   const qty = product.q[storeId] ?? 0;
   return stockStatus(qty, effectiveThreshold(product.low_stock_threshold));
+}
+
+/** Classify a product's status at the product level (for Products view). */
+export function productLevelStatusSearch(
+  product: SearchIndexProduct,
+  storeScope: string | null,
+): StockStatus {
+  return productLevelStatus(product.q, product.low_stock_threshold, storeScope);
 }
