@@ -783,6 +783,23 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--it-blue-surface);
+  color: var(--it-blue-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid var(--it-blue);
+}
+.filter-chip:hover {
+  background: var(--it-blue);
+  color: #fff;
+}
 .web-bottom-nav--mockup {
   background: var(--it-surface) !important;
   border-top: 1px solid var(--it-border) !important;
