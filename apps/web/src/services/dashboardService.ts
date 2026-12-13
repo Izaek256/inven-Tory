@@ -168,6 +168,8 @@ export interface StoreListItem {
   address?: string | null;
   is_active: boolean;
   is_placeholder?: boolean;
+  /** Most recent accepted sync for this store (null when never synced). */
+  last_sync_at?: string | null;
 }
 
 /**

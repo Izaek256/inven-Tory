@@ -10,7 +10,7 @@
  *  - Recent Activity uses rich circular badges per spec Image 2 standard
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowDown,
@@ -43,6 +43,7 @@ import { DashboardTile } from '../components/DashboardTile';
 import { RecentActivityList } from '../components/RecentActivityList';
 import { StockTrendChart } from '../components/StockTrendChart';
 import { CategoryDonutChart } from '../components/CategoryDonutChart';
+import { DashboardKpiModal, type KpiKey } from '../components/DashboardKpiModal';
 
 type StoreListEntry = Awaited<ReturnType<typeof listStores>>[number];
 
@@ -93,20 +94,45 @@ function getGreeting(): string {
 
 interface Props {
   me?: { full_name: string | null; username: string } | null;
-  storeMeta?: Array<{ id: string; code: string; name: string }>;
+  storeMeta?: Array<{ id: string; code: string; name: string; last_sync_at?: string | null }>;
   topSearch?: string;
+  onOpenProducts?: (status?: 'low_stock' | 'out_of_stock', storeId?: string | null) => void;
 }
 
 export function AnalyticsDashboardView({
   me,
   storeMeta: propStores,
   topSearch: _topSearch,
+  onOpenProducts,
 }: Props): React.ReactElement {
   const [dateRange, setDateRange] = useState<{ days: number; label: string }>({
     days: 7,
     label: 'Last 7 days',
   });
   const [activeStoreId, setActiveStoreId] = useState<string | null>(null);
+  const [activeTile, setActiveTile] = useState<KpiKey | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [containerWidth, setContainerWidth] = useState(0);
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) setContainerWidth(entry.contentRect.width);
+    });
+    observer.observe(el);
+    setContainerWidth(el.getBoundingClientRect().width);
+    return (): void => observer.disconnect();
+  }, []);
+
+  // Tiles: 6 across from ~1100px of CONTENT width, then balanced 3x2 / 2x3 / 1.
+  const tileColumns = useMemo(() => {
+    const w = containerWidth;
+    if (w >= 1100) return 6;
+    if (w >= 780) return 3;
+    if (w >= 520) return 2;
+    return 1;
+  }, [containerWidth]);
 
   const dateRangeParams = useMemo(() => computeDateRange(dateRange.days), [dateRange.days]);
 
@@ -218,15 +244,62 @@ export function AnalyticsDashboardView({
   const normalizedStores: StoreListEntry[] = useMemo(() => {
     if (propStores && propStores.length) {
       return propStores.map(
-        (s) => ({ id: s.id, code: s.code, name: s.name, is_active: true }) as StoreListEntry,
+        (s) =>
+          ({
+            id: s.id,
+            code: s.code,
+            name: s.name,
+            is_active: true,
+            last_sync_at: s.last_sync_at ?? null,
+          }) as StoreListEntry,
       );
     }
     return (storesQuery.data ?? []) as StoreListEntry[];
   }, [propStores, storesQuery.data]);
 
+  const scopedStores = activeStoreId
+    ? normalizedStores.filter((s) => s.id === activeStoreId)
+    : normalizedStores;
+
+  // Oldest sync in scope — real per-store data when the server supplies it.
+  const oldestSync = useMemo(() => {
+    const dates = scopedStores
+      .map((s) => (s as StoreListEntry & { last_sync_at?: string | null }).last_sync_at)
+      .filter((d): d is string => Boolean(d))
+      .map((d) => new Date(d).getTime())
+      .filter((n) => !Number.isNaN(n));
+    if (dates.length > 0) return new Date(Math.min(...dates)).toISOString();
+    return m.last_sync_at;
+  }, [scopedStores, m.last_sync_at]);
+
+  // One row per low product, with a chip per store where it is low.
+  const lowAlertGroups = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        name: string;
+        total: number;
+        chips: Array<{ store: string; qty: number; threshold: number }>;
+      }
+    >();
+    for (const row of m.low_stock) {
+      const sid = row.store_id ?? activeStoreId ?? '';
+      const store = normalizedStores.find((s) => s.id === sid);
+      const existing = map.get(row.product_id) ?? { name: row.product_name, total: 0, chips: [] };
+      existing.total += row.quantity;
+      existing.chips.push({
+        store: store?.code || store?.name || row.store_name || 'Store',
+        qty: row.quantity,
+        threshold: row.threshold,
+      });
+      map.set(row.product_id, existing);
+    }
+    return [...map.values()];
+  }, [m.low_stock, normalizedStores, activeStoreId]);
+
   const unitsSoldDelta = getDelta('Units Sold');
   const unitsSoldValue = unitsSoldDelta ? unitsSoldDelta.current_value : null;
-  const lowStockCount = metrics?.low_stock_count ?? m.low_stock.length;
+  const lowStockCount = metrics?.distinct_low_stock_products ?? m.distinct_low_stock_products;
   const lowStockLoading = metricsQuery.isPending && !metrics;
 
   // Filter recent activity when store tab active (client-side)
@@ -296,7 +369,7 @@ export function AnalyticsDashboardView({
   }
 
   return (
-    <div className="web-analytics-view" data-testid="analytics-dashboard">
+    <div className="web-analytics-view" data-testid="analytics-dashboard" ref={rootRef}>
       {/* Greeting header */}
       <div className="dash-greeting">
         <div>
@@ -367,7 +440,11 @@ export function AnalyticsDashboardView({
       )}
 
       {/* KPI Tiles — exactly 5 per spec (artifact: label → value → delta) */}
-      <div className="web-dashboard-tiles dash-tiles" data-testid="analytics-tiles">
+      <div
+        className="web-dashboard-tiles dash-tiles"
+        data-testid="analytics-tiles"
+        style={{ gridTemplateColumns: `repeat(${tileColumns}, minmax(0, 1fr))` }}
+      >
         <DashboardTile
           title="Total Products"
           numericValue={m.total_products}
@@ -375,6 +452,7 @@ export function AnalyticsDashboardView({
           accent="var(--it-green)"
           animDelay={0}
           loading={loading}
+          onClick={() => setActiveTile('total')}
           delta={
             getDelta('Total Products')
               ? {
@@ -401,6 +479,7 @@ export function AnalyticsDashboardView({
           accent="var(--it-blue)"
           animDelay={40}
           loading={loading}
+          onClick={() => setActiveTile('stock')}
           delta={
             getDelta('Total Stock Units')
               ? {
@@ -421,6 +500,7 @@ export function AnalyticsDashboardView({
           accent="var(--it-orange)"
           animDelay={80}
           loading={lowStockLoading}
+          onClick={() => setActiveTile('low')}
           delta={
             getDelta('Low Stock Items')
               ? { label: getDelta('Low Stock Items')!.period_label, positive: false }
@@ -457,11 +537,14 @@ export function AnalyticsDashboardView({
         {/* Fourth tile: Out of Stock */}
         <DashboardTile
           title="Out of Stock"
-          numericValue={lowStockLoading ? undefined : (metrics?.out_of_stock_count ?? 0)}
+          numericValue={
+            lowStockLoading ? undefined : (metrics?.distinct_out_of_stock_products ?? 0)
+          }
           icon={Package}
           accent="var(--it-red)"
           animDelay={100}
           loading={lowStockLoading}
+          onClick={() => setActiveTile('out')}
           footer={
             <span
               style={{
@@ -470,8 +553,12 @@ export function AnalyticsDashboardView({
             >
               {lowStockLoading
                 ? 'Loading...'
-                : (metrics?.out_of_stock_count ?? 0) > 0
-                  ? `${metrics?.distinct_out_of_stock_products ?? metrics?.out_of_stock_count ?? 0} products`
+                : (metrics?.distinct_out_of_stock_products ?? 0) > 0
+                  ? `${Math.round(
+                      ((metrics?.distinct_out_of_stock_products ?? 0) /
+                        Math.max(1, m.total_products)) *
+                        100,
+                    )}% of catalogue`
                   : 'None'}
             </span>
           }
@@ -487,6 +574,7 @@ export function AnalyticsDashboardView({
           animDelay={120}
           loading={loading}
           variant="accent"
+          onClick={() => setActiveTile('sold')}
           delta={
             unitsSoldDelta
               ? {
@@ -507,14 +595,17 @@ export function AnalyticsDashboardView({
 
         <DashboardTile
           title="Last Sync"
-          value={_formatLastSync(m.last_sync_at)}
+          value={_formatLastSync(oldestSync)}
           icon={Clock}
           accent="var(--it-teal)"
           animDelay={160}
           loading={loading}
+          onClick={() => setActiveTile('sync')}
           footer={
-            <span>
-              {m.last_sync_at ? new Date(m.last_sync_at).toLocaleString() : 'No sync recorded yet'}
+            <span title={oldestSync ? new Date(oldestSync).toLocaleString() : undefined}>
+              {oldestSync
+                ? `${scopedStores.length} store${scopedStores.length === 1 ? '' : 's'} · oldest sync`
+                : 'No sync recorded yet'}
             </span>
           }
           testId="tile-last-sync"
@@ -539,23 +630,6 @@ export function AnalyticsDashboardView({
                 Total stock units on hand{activeStore ? `, ${activeStore.name}` : ''}
               </p>
             </div>
-            <span className="dash-date-select" style={{ height: 28, fontSize: 11 }}>
-              <select
-                value={dateRange.days}
-                onChange={(e): void => {
-                  const days = Number(e.target.value);
-                  setDateRange({ days, label: dateRangeLabel(days) });
-                }}
-                aria-label="Stock trend range"
-                style={{ border: 'none', background: 'transparent', fontSize: 11 }}
-              >
-                {DATE_RANGE_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-            </span>
           </div>
           {stockTrendQuery.error ? (
             <EmptyState
@@ -668,8 +742,17 @@ export function AnalyticsDashboardView({
           <div className="web-dashboard-table-header">
             <div>
               <h3 className="web-dashboard-table-title">Low-Stock Alerts{scopeSuffix}</h3>
-              <p className="dash-panel__subtitle">Below reorder threshold</p>
+              <p className="dash-panel__subtitle">
+                {lowStockCount > 0
+                  ? `${lowStockCount} product${lowStockCount === 1 ? '' : 's'} below threshold`
+                  : 'Below reorder threshold'}
+              </p>
             </div>
+            {lowStockCount > 0 && (
+              <button className="dash-link-btn" onClick={() => setActiveTile('low')}>
+                View all
+              </button>
+            )}
           </div>
           {lowStockLoading ? (
             <div className="dash-empty" data-testid="low-stock-loading">
@@ -689,25 +772,26 @@ export function AnalyticsDashboardView({
               <div style={{ fontWeight: 700, color: 'var(--it-text-primary)' }}>Loading...</div>
               <div style={{ fontSize: 12 }}>Fetching low stock data...</div>
             </div>
-          ) : m.low_stock.length > 0 ? (
-            <table className="dash-table" data-testid="low-stock-table-content">
-              <thead>
-                <tr>
-                  <th>Product</th>
-                  <th>Current Stock</th>
-                  <th>Threshold</th>
-                </tr>
-              </thead>
-              <tbody>
-                {m.low_stock.slice(0, 5).map((p) => (
-                  <tr key={p.product_id}>
-                    <td>{p.product_name}</td>
-                    <td className="web-cell-mono">{p.quantity}</td>
-                    <td className="web-cell-mono">{p.threshold}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          ) : lowAlertGroups.length > 0 ? (
+            <div className="low-alert-list" data-testid="low-stock-table-content">
+              {lowAlertGroups.slice(0, 6).map((group) => (
+                <div className="low-alert-row" key={group.name + group.total}>
+                  <span className="low-alert-row__name" title={group.name}>
+                    {group.name}
+                  </span>
+                  <span className="low-alert-row__chips">
+                    {group.chips.map((chip, i) => (
+                      <span className="catalog-store-chip" key={`${chip.store}-${i}`}>
+                        {chip.store} {chip.qty}/{chip.threshold}
+                      </span>
+                    ))}
+                  </span>
+                  <span className="low-alert-row__total web-cell-mono">
+                    {group.total.toLocaleString()}
+                  </span>
+                </div>
+              ))}
+            </div>
           ) : (
             <div className="dash-empty" data-testid="low-stock-empty">
               <div
@@ -757,6 +841,26 @@ export function AnalyticsDashboardView({
           />
         )}
       </div>
+
+      <DashboardKpiModal
+        tile={activeTile}
+        onClose={() => setActiveTile(null)}
+        metrics={m}
+        stores={normalizedStores.map((s) => ({
+          id: s.id,
+          code: s.code,
+          name: s.name,
+          last_sync_at: (s as StoreListEntry & { last_sync_at?: string | null }).last_sync_at,
+        }))}
+        scopeStoreId={activeStoreId}
+        categoryDist={categoryDist}
+        mostSold={mostSoldExtended}
+        unitsSold={unitsSoldValue}
+        onOpenProducts={(status) => {
+          setActiveTile(null);
+          onOpenProducts?.(status, activeStoreId);
+        }}
+      />
     </div>
   );
 }
