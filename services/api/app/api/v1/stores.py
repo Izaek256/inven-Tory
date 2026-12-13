@@ -98,6 +98,8 @@ class StoreListItem(BaseModel):
     address: str | None
     is_active: bool
     is_placeholder: bool
+    # Most recent accepted sync for this store (additive, backward compatible).
+    last_sync_at: datetime | None = None
 
 
 class CreateStoreRequest(BaseModel):
@@ -171,6 +173,20 @@ async def list_stores(
     result = await db.execute(stmt)
     stores = result.scalars().all()
 
+    # One aggregate query for per-store last sync (no N+1).
+    sync_map: dict[str, datetime | None] = {}
+    if stores:
+        sync_stmt = (
+            select(
+                InventoryTransaction.store_id,
+                func.max(InventoryTransaction.server_accepted_at),
+            )
+            .where(InventoryTransaction.store_id.in_([s.id for s in stores]))
+            .group_by(InventoryTransaction.store_id)
+        )
+        for store_id, last_sync in (await db.execute(sync_stmt)).all():
+            sync_map[store_id] = last_sync
+
     return [
         StoreListItem(
             id=store.id,
@@ -179,6 +195,7 @@ async def list_stores(
             address=store.address,
             is_active=bool(store.is_active),
             is_placeholder=store.name.startswith("Auto Store ("),
+            last_sync_at=sync_map.get(store.id),
         )
         for store in stores
     ]

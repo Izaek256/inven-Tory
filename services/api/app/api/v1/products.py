@@ -23,7 +23,7 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -194,6 +194,8 @@ class SearchIndexResponse(BaseModel):
     summary="Compact in-memory search index for the web dashboard",
 )
 async def get_search_index(
+    request: Request,
+    response: Response,
     since: str | None = Query(
         default=None,
         description="ISO datetime or version hash. When provided, returns only products "
@@ -219,12 +221,39 @@ async def get_search_index(
     """
     from hashlib import md5
 
-    # Compute the version hash from the latest product updated_at
-    version_row = (
+    # Compute the version hash from the latest product AND stock-balance
+    # updates plus catalogue shape. Stock-only changes must invalidate the
+    # index too (otherwise quantities would never refresh).
+    product_version = (
         await db.execute(select(func.max(Product.updated_at)).where(Product.is_active.is_(True)))
     ).scalar_one_or_none()
-    version_ts = version_row.isoformat() if version_row else "empty"
+    stock_version = (
+        await db.execute(
+            select(func.max(StockBalance.updated_at)).where(
+                StockBalance.stock_bucket == "AVAILABLE"
+            )
+        )
+    ).scalar_one_or_none()
+    product_count = (
+        await db.execute(select(func.count(Product.id)).where(Product.is_active.is_(True)))
+    ).scalar_one()
+    store_count = (
+        await db.execute(select(func.count(Store.id)).where(Store.is_active.is_(True)))
+    ).scalar_one()
+    version_ts = "|".join(
+        [
+            product_version.isoformat() if product_version else "empty",
+            stock_version.isoformat() if stock_version else "empty",
+            str(product_count),
+            str(store_count),
+        ]
+    )
     etag = f'"{md5(version_ts.encode()).hexdigest()}"'
+
+    # Conditional GET: an unchanged index is a 304 with no body.
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
+    response.headers["ETag"] = etag
 
     # Fetch all stores
     stores_rows = (await db.execute(select(Store).order_by(Store.name))).scalars().all()
@@ -248,21 +277,42 @@ async def get_search_index(
     # Fetch products (full or delta)
     DELTA_MAX = 500
     if since_dt is not None:
-        changed_count_row = (
+        # Products can change in two ways: catalogue edits (Product.updated_at)
+        # or a stock movement (StockBalance.updated_at). Include both.
+        changed_balance_ids = list(
+            (
+                await db.execute(
+                    select(StockBalance.product_id)
+                    .where(
+                        and_(
+                            StockBalance.updated_at > since_dt,
+                            StockBalance.stock_bucket == "AVAILABLE",
+                        )
+                    )
+                    .distinct()
+                )
+            )
+            .scalars()
+            .all()
+        )
+        changed_product_count = (
             await db.execute(select(func.count(Product.id)).where(Product.updated_at > since_dt))
         ).scalar_one()
-        if int(changed_count_row) <= DELTA_MAX:
+        if int(changed_product_count) + len(changed_balance_ids) <= DELTA_MAX:
             is_delta = True
-            products_stmt = (
-                select(Product)
-                .where(Product.updated_at > since_dt)
-                .order_by(Product.updated_at.desc())
-            )
-            # Note: we cannot detect hard-deletes without a tombstone table.
-            # For now, deleted_ids is always empty; a future migration can add
-            # a product_deletions table.
+            if changed_balance_ids:
+                products_stmt = select(Product).where(
+                    or_(
+                        Product.updated_at > since_dt,
+                        Product.id.in_(changed_balance_ids),
+                    )
+                )
+            else:
+                products_stmt = select(Product).where(Product.updated_at > since_dt)
+            # Note: hard-deletes cannot be detected without a tombstone table.
+            # deleted_ids stays empty until a product_deletions table exists.
         else:
-            # Too many changes — return full refresh
+            # Too many changes — return a full refresh.
             since_dt = None
             is_delta = False
 
@@ -271,6 +321,13 @@ async def get_search_index(
 
     result = await db.execute(products_stmt)
     products_list: list[Product] = list(result.scalars().all())
+
+    # Soft-deleted products arrive as inactive in delta mode. Report them as
+    # deleted so clients drop them from their persisted index.
+    if is_delta:
+        deleted_ids.extend(p.id for p in products_list if not p.is_active)
+        products_list = [p for p in products_list if p.is_active]
+
     product_ids = [p.id for p in products_list]
 
     # Single aggregate query for all AVAILABLE balances — no N+1
@@ -318,9 +375,13 @@ async def get_search_index(
         _user.id,
     )
 
+    # Version doubles as the ?since cursor, so it must be the newest
+    # product/stock timestamp (the ETag also folds in catalogue shape).
+    latest_ts = max((d for d in (product_version, stock_version) if d is not None), default=None)
+
     return SearchIndexResponse(
         generated_at=datetime.now(UTC),
-        version=etag.strip('"'),
+        version=latest_ts.isoformat() if latest_ts else "empty",
         stores=stores,
         products=index_products,
         is_delta=is_delta,
