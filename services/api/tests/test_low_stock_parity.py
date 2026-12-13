@@ -83,9 +83,9 @@ def test_multi_store_low_at_main_fine_at_depot(vectors):
                 f"expected {expected_entries[store['store_id']]!r}"
             )
         else:
-            assert (
-                status == "in_stock"
-            ), f"Store {store['store_id']} should be in_stock, got {status!r}"
+            assert status == "in_stock", (
+                f"Store {store['store_id']} should be in_stock, got {status!r}"
+            )
 
 
 def test_multi_store_out_at_main_low_at_depot(vectors):
@@ -96,6 +96,6 @@ def test_multi_store_out_at_main_low_at_depot(vectors):
     expected = {e["store_id"]: e["status"] for e in scenario["expected_entries"]}
     for store in scenario["stores"]:
         status = _stock_status(store["qty"], threshold)
-        assert (
-            status == expected[store["store_id"]]
-        ), f"Store {store['store_id']}: got {status!r}, expected {expected[store['store_id']]!r}"
+        assert status == expected[store["store_id"]], (
+            f"Store {store['store_id']}: got {status!r}, expected {expected[store['store_id']]!r}"
+        )

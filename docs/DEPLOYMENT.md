@@ -180,6 +180,7 @@ Database migrations are forward-only. Take a `pg_dump` before every upgrade so y
 | `VITE_API_BASE_URL` | desktop/web build | yes for web | no | API root compiled into the client |
 | `VITE_APP_VERSION` | desktop/web/mobile build | yes | no | Displayed app version |
 | `VITE_WEB_DEVICE_ID` | web build | no | no | Web dashboard device ID (default `WEB-DASHBOARD`; auto-registered by server) |
+| `VITE_WEB_ALLOW_EDIT` | web build | no | no | Exposes the Add Product button in the read-only dashboard (default `false`) |
 | `VITE_API_CACHE_TTL_MS` | web build | no | no | Client GET response cache TTL (default 10 000 ms) |
 | `VITE_DEV_DEVICE_ID` | desktop dev only | no | no | Local dev device fallback |
 | `SSE_MAX_CONNECTIONS` | API env | no | no | Maximum SSE client connections per worker (default 200) |
