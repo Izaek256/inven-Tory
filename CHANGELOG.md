@@ -4,7 +4,7 @@ All notable changes to invenTory are documented in this file. This project adher
 
 ## [Unreleased]
 
-## [1.4.1] — 2026-12-12
+## [1.4.1] — 2026-12-13
 
 ### Added
 
