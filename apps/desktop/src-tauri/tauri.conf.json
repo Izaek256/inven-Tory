@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "invenTory",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "identifier": "com.invenTory.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -25,7 +25,9 @@
     ],
     "security": {
       "csp": null,
-      "capabilities": ["default"]
+      "capabilities": [
+        "default"
+      ]
     },
     "withGlobalTauri": true
   },
@@ -47,7 +49,7 @@
     "longDescription": "invenTory is an offline-first inventory management system for managing products, stock movements, transfers, returns, adjustments, and multiple stores.",
     "homepage": "https://github.com/Izaek256/inven-Tory",
     "publisher": "Phantom Technologies",
-    "copyright": "Copyright © 2026 Phantom Technologies",
+    "copyright": "Copyright © 2026 Phantom Technologies. Released under the MIT License.",
     "license": "MIT",
     "licenseFile": "../../../LICENSE"
   },

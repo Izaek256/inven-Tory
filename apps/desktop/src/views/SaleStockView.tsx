@@ -52,6 +52,9 @@ export const SaleStockView: React.FC = () => {
   const [receiptsRefreshKey, setReceiptsRefreshKey] = useState(0);
   const [editReceipt, setEditReceipt] = useState<ReceiptForEdit | null>(null);
   const [receiptNotice, setReceiptNotice] = useState<string | null>(null);
+  const [highlightedReceipt, setHighlightedReceipt] = useState<number>(-1);
+  const [focusReceiptToken, setFocusReceiptToken] = useState(0);
+  const receiptsSearchRef = useRef<HTMLInputElement | null>(null);
 
   // Right-panel state: all products (shown by default) + live search results
   const [allProducts, setAllProducts] = useState<SearchResultItem[]>([]);
@@ -359,6 +362,34 @@ export const SaleStockView: React.FC = () => {
 
   const receiptsWide = contentWidth >= 1280;
 
+  // Ctrl+R (dispatched by the app-level handler) opens/focuses the receipts panel.
+  useEffect(() => {
+    const openReceipts = (): void => {
+      setSidebarOpen(true);
+      window.setTimeout(() => {
+        const input = receiptsSearchRef.current;
+        if (input) {
+          input.focus();
+          input.select();
+        }
+      }, 0);
+    };
+    window.addEventListener('inven-tory:focus-receipts', openReceipts);
+    return (): void => window.removeEventListener('inven-tory:focus-receipts', openReceipts);
+  }, []);
+
+  // Keep the keyboard highlight inside the current result set.
+  useEffect(() => {
+    setHighlightedReceipt((index) =>
+      index < recentReceipts.length ? index : recentReceipts.length > 0 ? 0 : -1,
+    );
+  }, [recentReceipts]);
+
+  const closeReceipts = useCallback((): void => {
+    setSidebarOpen(false);
+    setFocusReceiptToken((token) => token + 1);
+  }, []);
+
   useEffect(() => {
     if (!activeStoreId) {
       setRecentReceipts([]);
@@ -608,6 +639,18 @@ export const SaleStockView: React.FC = () => {
           <span
             style={{
               fontFamily: 'var(--it-font-mono)',
+              fontSize: '10px',
+              padding: '1px 5px',
+              borderRadius: 'var(--it-r-sm)',
+              border: '1px solid var(--it-border)',
+              color: 'var(--it-text-secondary)',
+            }}
+          >
+            Ctrl+R
+          </span>
+          <span
+            style={{
+              fontFamily: 'var(--it-font-mono)',
               fontVariantNumeric: 'tabular-nums',
               fontSize: '11px',
               padding: '1px 6px',
@@ -664,6 +707,8 @@ export const SaleStockView: React.FC = () => {
             onOpenDuplicate={(receiptNumber) => void handleOpenReceipt(receiptNumber)}
             receiptsOpen={sidebarOpen}
             receiptsWide={receiptsWide}
+            onCloseReceipts={closeReceipts}
+            focusReceiptToken={focusReceiptToken}
             receiptsPanel={
               <RecentReceiptsSidebar
                 receipts={recentReceipts}
@@ -673,7 +718,13 @@ export const SaleStockView: React.FC = () => {
                 hasMore={recentReceipts.length < recentTotal}
                 loadingMore={recentLoadingMore}
                 activeReference={editReceipt?.reference_number ?? null}
-                onSearchChange={setRecentSearch}
+                highlightedIndex={highlightedReceipt}
+                onHighlightedIndexChange={setHighlightedReceipt}
+                searchInputRef={receiptsSearchRef}
+                onSearchChange={(value) => {
+                  setRecentSearch(value);
+                  setHighlightedReceipt(-1);
+                }}
                 onSelect={(receiptNumber) => void handleOpenReceipt(receiptNumber)}
                 onLoadMore={() => void loadMoreReceipts()}
               />
@@ -706,10 +757,16 @@ export const SaleStockView: React.FC = () => {
                 hasMore={recentReceipts.length < recentTotal}
                 loadingMore={recentLoadingMore}
                 activeReference={editReceipt?.reference_number ?? null}
-                onSearchChange={setRecentSearch}
+                highlightedIndex={highlightedReceipt}
+                onHighlightedIndexChange={setHighlightedReceipt}
+                searchInputRef={receiptsSearchRef}
+                onSearchChange={(value) => {
+                  setRecentSearch(value);
+                  setHighlightedReceipt(-1);
+                }}
                 onSelect={(receiptNumber) => void handleOpenReceipt(receiptNumber)}
                 onLoadMore={() => void loadMoreReceipts()}
-                onClose={() => setSidebarOpen(false)}
+                onClose={closeReceipts}
               />
             </div>
           )}

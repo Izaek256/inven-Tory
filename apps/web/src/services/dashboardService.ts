@@ -1,13 +1,9 @@
 /**
  * Dashboard API service — wraps the Issue 16 endpoints + Phase 4 analytics.
  *
- * FR-SRCH-001: global product search
- * FR-SRCH-002/003: per-store quantities and global total
- * FR-SRCH-004: movement history
- * FR-SRCH-005: last-sync timestamp per store (returned in StoreInventoryResponse)
- *
- * Features: request deduplication, response caching with TTL,
- * server-side pagination, and AbortController-based cancellation.
+ * All caching is handled by React Query (staleTime 10 s).
+ * The manual in-flight / cache layer has been removed — it caused double
+ * caching (up to 60 s stale data) and incorrectly cached POST responses.
  */
 
 import { api } from './apiClient';
@@ -26,39 +22,6 @@ import type {
   OperationsSummaryResponse,
 } from '../types/dashboard';
 
-const DEFAULT_TIMEOUT_MS = 30_000;
-const inFlightRequests = new Map<string, Promise<unknown>>();
-const responseCache = new Map<string, { data: unknown; expiresAt: number }>();
-
-function getCacheTTL(): number {
-  return Number(import.meta.env.VITE_API_CACHE_TTL_MS ?? 30_000);
-}
-
-function getCache(path: string): unknown {
-  const entry = responseCache.get(path);
-  if (entry && entry.expiresAt > Date.now()) {
-    return entry.data;
-  }
-  responseCache.delete(path);
-  return undefined;
-}
-
-function setCache(path: string, data: unknown): void {
-  responseCache.set(path, { data, expiresAt: Date.now() + getCacheTTL() });
-}
-
-function getInFlight(path: string): Promise<unknown> | undefined {
-  return inFlightRequests.get(path);
-}
-
-function setInFlight(path: string, promise: Promise<unknown>): void {
-  inFlightRequests.set(path, promise);
-}
-
-function clearInFlight(path: string): void {
-  inFlightRequests.delete(path);
-}
-
 export async function searchProductsServer(
   query: string = '',
   page = 1,
@@ -72,22 +35,7 @@ export async function searchProductsServer(
     limit: String(safeSize),
     offset: String(offset),
   });
-  const path = `/products/search?${params.toString()}`;
-  const cached = getCache(path);
-  if (cached !== undefined) return cached as ProductSearchResponse;
-
-  const inFlight = getInFlight(path);
-  if (inFlight) return inFlight as Promise<ProductSearchResponse>;
-
-  const promise = api.get<ProductSearchResponse>(path, DEFAULT_TIMEOUT_MS);
-  setInFlight(path, promise);
-  try {
-    const data = await promise;
-    setCache(path, data);
-    return data;
-  } finally {
-    clearInFlight(path);
-  }
+  return api.get<ProductSearchResponse>(`/products/search?${params.toString()}`);
 }
 
 export async function searchProducts(
@@ -98,22 +46,7 @@ export async function searchProducts(
 ): Promise<ProductSearchResponse> {
   const params = new URLSearchParams({ q: query, limit: String(limit), offset: String(offset) });
   if (scope) params.set('scope', scope);
-  const path = `/products/search?${params.toString()}`;
-  const cached = getCache(path);
-  if (cached !== undefined) return cached as ProductSearchResponse;
-
-  const inFlight = getInFlight(path);
-  if (inFlight) return inFlight as Promise<ProductSearchResponse>;
-
-  const promise = api.get<ProductSearchResponse>(path, DEFAULT_TIMEOUT_MS);
-  setInFlight(path, promise);
-  try {
-    const data = await promise;
-    setCache(path, data);
-    return data;
-  } finally {
-    clearInFlight(path);
-  }
+  return api.get<ProductSearchResponse>(`/products/search?${params.toString()}`);
 }
 
 /** Dashboard analytics for the KPI tile grid (Phase 3, Task B). */
@@ -225,22 +158,7 @@ export async function getStoresInventoryBulk(
 ): Promise<StoreInventoryResponse[]> {
   if (storeIds.length === 0) return [];
   const idsParam = storeIds.map(encodeURIComponent).join(',');
-  const path = `/stores/inventory/bulk?ids=${idsParam}`;
-  const cached = getCache(path);
-  if (cached !== undefined) return cached as StoreInventoryResponse[];
-
-  const inFlight = getInFlight(path);
-  if (inFlight) return inFlight as Promise<StoreInventoryResponse[]>;
-
-  const promise = api.get<StoreInventoryResponse[]>(path, DEFAULT_TIMEOUT_MS);
-  setInFlight(path, promise);
-  try {
-    const data = await promise;
-    setCache(path, data);
-    return data;
-  } finally {
-    clearInFlight(path);
-  }
+  return api.get<StoreInventoryResponse[]>(`/stores/inventory/bulk?ids=${idsParam}`);
 }
 
 export interface StoreListItem {
@@ -250,6 +168,8 @@ export interface StoreListItem {
   address?: string | null;
   is_active: boolean;
   is_placeholder?: boolean;
+  /** Most recent accepted sync for this store (null when never synced). */
+  last_sync_at?: string | null;
 }
 
 /**
@@ -304,10 +224,13 @@ export async function login(
   });
 }
 
-export function abortAll(): void {
-  inFlightRequests.clear();
-}
-
-export function clearResponseCache(): void {
-  responseCache.clear();
+export async function fetchMe(): Promise<{
+  id: number;
+  username: string;
+  email: string;
+  full_name: string | null;
+  role: string;
+  assigned_store_id: string | null;
+}> {
+  return api.get('/auth/me');
 }

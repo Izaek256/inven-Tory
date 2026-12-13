@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import { Store } from '../types/store';
 import { getPendingOutboxCount } from '../services/tauriTransactionService';
 import { getLastSyncTimestamp, triggerSync } from '../services/tauriSyncService';
+import { getApiBaseUrl } from '../services/appSettings';
 import { useTheme } from '@invenTory/ui';
 import {
   LogOut,
@@ -50,7 +51,11 @@ export const Header: React.FC<HeaderProps> = ({
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [syncProgress, setSyncProgress] = useState<{ total: number; remaining: number } | null>(
+    null,
+  );
   const [syncStatus, setSyncStatus] = useState<string>('');
+  const [hasServer, setHasServer] = useState<boolean>(true);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [storeMenuOpen, setStoreMenuOpen] = useState(false);
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
@@ -162,17 +167,29 @@ export const Header: React.FC<HeaderProps> = ({
   }, []);
 
   const triggerManualSync = async (): Promise<void> => {
+    let apiBaseUrl: string;
+    try {
+      apiBaseUrl = await getApiBaseUrl();
+    } catch {
+      setSyncStatus('NO SERVER');
+      window.setTimeout(() => setSyncStatus(''), 3000);
+      if (
+        window.confirm(
+          'No server is linked yet. Open Settings > Sync & server to connect this device now?',
+        )
+      ) {
+        window.dispatchEvent(new CustomEvent('inven-tory:navigate', { detail: 'settings' }));
+      }
+      return;
+    }
     try {
       setIsSyncing(true);
       setSyncStatus('SYNCHING...');
-      const envBaseUrl =
-        typeof import.meta !== 'undefined'
-          ? (import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL
-          : undefined;
-      const apiBaseUrl = (envBaseUrl ?? 'http://localhost:8000/api/v1').replace(/\/+$/, '');
-      await triggerSync({ apiBaseUrl, force: true });
       const count = await getPendingOutboxCount();
-      setPendingSyncCount(count);
+      setSyncProgress({ total: count, remaining: count });
+      await triggerSync({ apiBaseUrl, force: true });
+      const remaining = await getPendingOutboxCount();
+      setPendingSyncCount(remaining);
       const ts = await getLastSyncTimestamp();
       setLastSyncAt(ts);
       setSyncStatus('SYNCHED');
@@ -203,6 +220,12 @@ export const Header: React.FC<HeaderProps> = ({
       } catch {
         // ignore
       }
+      try {
+        await getApiBaseUrl();
+        if (isMounted) setHasServer(true);
+      } catch {
+        if (isMounted) setHasServer(false);
+      }
     };
     fetchPendingCount();
     const interval = setInterval(fetchPendingCount, 5000);
@@ -224,6 +247,19 @@ export const Header: React.FC<HeaderProps> = ({
     };
     window.addEventListener('inventory-sync-complete', handleSyncComplete);
 
+    const handleSyncProgress = (event: Event): void => {
+      const detail = (event as CustomEvent<{ total: number; remaining: number }>).detail;
+      if (!detail) return;
+      setSyncProgress({ total: detail.total, remaining: detail.remaining });
+      setPendingSyncCount(detail.remaining);
+      if (detail.remaining > 0) setIsSyncing(true);
+      if (detail.remaining === 0) {
+        setIsSyncing(false);
+        void fetchLastSync();
+      }
+    };
+    window.addEventListener('inventory-sync-progress', handleSyncProgress);
+
     return (): void => {
       isMounted = false;
       clearInterval(interval);
@@ -231,12 +267,33 @@ export const Header: React.FC<HeaderProps> = ({
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('inventory-sync-complete', handleSyncComplete);
+      window.removeEventListener('inventory-sync-progress', handleSyncProgress);
     };
   }, []);
 
   const currentStore =
     stores.length > 0 ? stores.find((s) => s.id === activeStoreId) || stores[0] : null;
   const currentStoreColor = currentStore ? storeColor(currentStore.id) : '#62685f';
+
+  const syncingNow = isSyncing || (syncProgress?.remaining ?? 0) > 0;
+  const syncProgressPercent =
+    syncProgress && syncProgress.total > 0
+      ? Math.min(
+          100,
+          Math.max(0, ((syncProgress.total - syncProgress.remaining) / syncProgress.total) * 100),
+        )
+      : 0;
+  const syncLabel = syncingNow
+    ? `Syncing: ${syncProgress?.remaining ?? pendingSyncCount} left`
+    : syncStatus
+      ? syncStatus
+      : !hasServer
+        ? pendingSyncCount > 0
+          ? `Pending: ${pendingSyncCount}`
+          : 'Offline'
+        : pendingSyncCount > 0
+          ? `Pending: ${pendingSyncCount}`
+          : 'Synced';
 
   return (
     <header className="app-header" data-testid="app-header">
@@ -370,27 +427,46 @@ export const Header: React.FC<HeaderProps> = ({
           className="status-chip"
           data-testid="pending-sync-badge"
           onClick={triggerManualSync}
-          style={{ cursor: 'pointer' }}
+          style={{ cursor: 'pointer', position: 'relative', overflow: 'hidden' }}
           title={
-            isSyncing
-              ? 'Sync in progress...'
-              : pendingSyncCount > 0
-                ? `Pending changes to sync: ${pendingSyncCount}. Click to sync now.`
-                : 'All events synced. Click to force a sync.'
+            !hasServer
+              ? 'No server linked. Click to open Settings > Sync & server.'
+              : syncingNow
+                ? 'Sync in progress...'
+                : pendingSyncCount > 0
+                  ? `Pending changes to sync: ${pendingSyncCount}. Click to sync now.`
+                  : 'All events synced. Click to force a sync.'
           }
         >
           <span
             className="dot"
-            style={{ background: pendingSyncCount > 0 ? 'var(--amber)' : 'var(--green)' }}
+            style={{
+              background: !hasServer
+                ? 'var(--it-border-strong)'
+                : syncingNow
+                  ? 'var(--amber)'
+                  : pendingSyncCount > 0
+                    ? 'var(--amber)'
+                    : 'var(--green)',
+            }}
             aria-hidden="true"
           />
-          {isSyncing
-            ? syncStatus || 'Syncing…'
-            : syncStatus
-              ? syncStatus
-              : pendingSyncCount > 0
-                ? `Pending: ${pendingSyncCount}`
-                : 'Synced'}
+          {syncLabel}
+          {syncingNow && (
+            <span
+              data-testid="sync-progress-bar"
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                left: 0,
+                bottom: 0,
+                height: '2px',
+                width: `${syncProgressPercent}%`,
+                background: 'var(--amber)',
+                transition: 'width 0.2s ease',
+              }}
+            />
+          )}
         </div>
         <span style={{ display: 'none' }} data-testid="pending-sync-count">
           {pendingSyncCount}

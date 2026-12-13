@@ -1,0 +1,121 @@
+{
+  "_comment": "Shared low-stock test vectors. Same cases run against Python, Rust, and web helper so the three cannot drift. Owner confirmed: DEFAULT_LOW_STOCK_THRESHOLD=5.",
+  "default_threshold": 5,
+  "cases": [
+    {
+      "id": "null-threshold-qty-0",
+      "description": "NULL threshold, qty 0 → out_of_stock",
+      "product_threshold": null,
+      "qty": 0,
+      "expected_status": "out_of_stock",
+      "expected_effective_threshold": 5
+    },
+    {
+      "id": "null-threshold-qty-1",
+      "description": "NULL threshold, qty 1 → low_stock (1 < 5)",
+      "product_threshold": null,
+      "qty": 1,
+      "expected_status": "low_stock",
+      "expected_effective_threshold": 5
+    },
+    {
+      "id": "null-threshold-qty-4",
+      "description": "NULL threshold, qty 4 → low_stock (4 < 5)",
+      "product_threshold": null,
+      "qty": 4,
+      "expected_status": "low_stock",
+      "expected_effective_threshold": 5
+    },
+    {
+      "id": "null-threshold-qty-5",
+      "description": "NULL threshold, qty 5 → in_stock (5 == default, NOT < 5)",
+      "product_threshold": null,
+      "qty": 5,
+      "expected_status": "in_stock",
+      "expected_effective_threshold": 5
+    },
+    {
+      "id": "null-threshold-qty-6",
+      "description": "NULL threshold, qty 6 → in_stock",
+      "product_threshold": null,
+      "qty": 6,
+      "expected_status": "in_stock",
+      "expected_effective_threshold": 5
+    },
+    {
+      "id": "threshold-10-qty-8",
+      "description": "threshold=10, qty=8 → low_stock (8 < 10)",
+      "product_threshold": 10,
+      "qty": 8,
+      "expected_status": "low_stock",
+      "expected_effective_threshold": 10
+    },
+    {
+      "id": "threshold-10-qty-10",
+      "description": "threshold=10, qty=10 → in_stock",
+      "product_threshold": 10,
+      "qty": 10,
+      "expected_status": "in_stock",
+      "expected_effective_threshold": 10
+    },
+    {
+      "id": "threshold-10-qty-0",
+      "description": "threshold=10, qty=0 → out_of_stock",
+      "product_threshold": 10,
+      "qty": 0,
+      "expected_status": "out_of_stock",
+      "expected_effective_threshold": 10
+    },
+    {
+      "id": "threshold-1-qty-1",
+      "description": "threshold=1, qty=1 → in_stock (qty not < threshold)",
+      "product_threshold": 1,
+      "qty": 1,
+      "expected_status": "in_stock",
+      "expected_effective_threshold": 1
+    },
+    {
+      "id": "threshold-1-qty-0",
+      "description": "threshold=1, qty=0 → out_of_stock",
+      "product_threshold": 1,
+      "qty": 0,
+      "expected_status": "out_of_stock",
+      "expected_effective_threshold": 1
+    },
+    {
+      "id": "untracked",
+      "description": "No stock_balance row (product not tracked in this store) → not counted at all",
+      "product_threshold": null,
+      "qty": null,
+      "expected_status": "untracked",
+      "expected_effective_threshold": 5
+    }
+  ],
+  "multi_store_scenarios": [
+    {
+      "id": "low-at-main-fine-at-depot",
+      "description": "qty=3 at MAIN (low, threshold 5), qty=10 at DEPOT (fine) → one low entry for MAIN only",
+      "stores": [
+        {"store_id": "MAIN", "qty": 3},
+        {"store_id": "DEPOT", "qty": 10}
+      ],
+      "product_threshold": null,
+      "expected_entries": [
+        {"store_id": "MAIN", "status": "low_stock"}
+      ]
+    },
+    {
+      "id": "out-at-main-low-at-depot",
+      "description": "qty=0 at MAIN (out), qty=2 at DEPOT (low) → two entries",
+      "stores": [
+        {"store_id": "MAIN", "qty": 0},
+        {"store_id": "DEPOT", "qty": 2}
+      ],
+      "product_threshold": null,
+      "expected_entries": [
+        {"store_id": "MAIN", "status": "out_of_stock"},
+        {"store_id": "DEPOT", "status": "low_stock"}
+      ]
+    }
+  ]
+}

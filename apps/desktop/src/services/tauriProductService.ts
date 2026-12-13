@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { Product, CreateProductInput, UpdateProductInput } from '../types/product';
 import { isTauriEnvironment } from './tauriStoreService';
+import { getApiBaseUrl } from './appSettings';
 import { searchLocal as _searchLocal } from './tauriDataService';
 
 export interface BatchProductInput {
@@ -61,28 +62,22 @@ export async function initFTS5Index(): Promise<boolean> {
 }
 
 function _triggerAutoSync(): void {
-  const envBaseUrl =
-    typeof import.meta !== 'undefined'
-      ? (import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL
-      : undefined;
-  const apiBaseUrl = (envBaseUrl ?? 'http://localhost:8000/api/v1').replace(/\/+$/, '');
-
-  import('./tauriSyncService')
-    .then(({ triggerSync }) => {
-      void triggerSync({ apiBaseUrl }).catch(() => undefined);
-    })
-    .catch(() => undefined);
+  void (async (): Promise<void> => {
+    try {
+      const apiBaseUrl = await getApiBaseUrl();
+      const { triggerSync } = await import('./tauriSyncService');
+      await triggerSync({ apiBaseUrl });
+    } catch {
+      // Offline / unlinked — the outbox keeps queuing.
+    }
+  })();
 }
 
 async function _fetchApi<T>(path: string, options: RequestInit = {}): Promise<T | null> {
   try {
     const { getAccessToken } = await import('./tauriAuthService');
     const token = await getAccessToken();
-    const envBaseUrl =
-      typeof import.meta !== 'undefined'
-        ? (import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL
-        : undefined;
-    const apiBaseUrl = (envBaseUrl ?? 'http://localhost:8000/api/v1').replace(/\/+$/, '');
+    const apiBaseUrl = await getApiBaseUrl();
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',

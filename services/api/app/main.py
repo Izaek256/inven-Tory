@@ -24,6 +24,7 @@ from app.api.v1 import (
     dashboard,
     day_books,
     devices,
+    events,
     products,
     stores,
     sync,
@@ -54,7 +55,14 @@ def _cors_allow_origin_value(request: Request) -> str | None:
     allowed = set(settings.cors_origins)
     if "*" in allowed:
         return "*"
-    return origin if origin in allowed else None
+    if origin in allowed:
+        return origin
+    if settings.cors_origin_regex:
+        import re
+
+        if re.match(settings.cors_origin_regex, origin):
+            return origin
+    return None
 
 
 @asynccontextmanager
@@ -83,7 +91,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 "Please check your DATABASE_URL in .env and ensure special characters in passwords "
                 "(e.g. '@', '#', '%', ':') are percent-encoded (e.g. '@' -> '%40')."
             ) from exc
+
+    # Start Postgres LISTEN/NOTIFY for multi-worker SSE fan-out
+    if not settings.database_url.startswith("sqlite"):
+        import os as _os
+
+        if "PYTEST_CURRENT_TEST" not in _os.environ:
+            from app.services.event_bus import setup_pg_listener
+
+            await setup_pg_listener(settings.database_url)
+
     yield
+
+
+def _docs_enabled() -> bool:
+    return settings.enable_docs and settings.environment != "production"
 
 
 app = FastAPI(
@@ -94,10 +116,10 @@ app = FastAPI(
         "See the SRS for the non-negotiable design rule: never synchronize by "
         "overwriting quantities."
     ),
-    version="1.1.6",
-    docs_url="/docs",
-    redoc_url="/redoc",
-    openapi_url="/openapi.json",
+    version="1.4.1",
+    docs_url="/docs" if _docs_enabled() else None,
+    redoc_url="/redoc" if _docs_enabled() else None,
+    openapi_url="/openapi.json" if _docs_enabled() else None,
     lifespan=lifespan,
 )
 
@@ -112,6 +134,7 @@ if settings.compression_enabled:
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
+    allow_origin_regex=settings.cors_origin_regex or None,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=[
@@ -230,7 +253,7 @@ async def _global_json_exception_handler(request: Request, exc: Exception) -> JS
 @app.get("/health", tags=["health"])
 async def health_check() -> dict[str, str]:
     """Liveness probe — returns service version and status."""
-    return {"status": "ok", "version": "1.1.6"}
+    return {"status": "ok", "version": "1.4.1"}
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +265,7 @@ app.include_router(auth.router, prefix=API_V1_PREFIX)
 app.include_router(admin.router, prefix=API_V1_PREFIX)
 app.include_router(dashboard.router, prefix=API_V1_PREFIX)
 app.include_router(devices.router, prefix=API_V1_PREFIX)
+app.include_router(events.router, prefix=API_V1_PREFIX)
 app.include_router(sync.router, prefix=API_V1_PREFIX)
 app.include_router(products.router, prefix=API_V1_PREFIX)
 app.include_router(stores.router, prefix=API_V1_PREFIX)

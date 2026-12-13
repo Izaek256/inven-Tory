@@ -130,6 +130,19 @@ export interface LowStockProductMetric {
   unit: string;
   quantity: number;
   threshold: number;
+  // Per-store fields (added in v1.4.1, backward compatible)
+  store_id?: string | null;
+  store_code?: string | null;
+  store_name?: string | null;
+  status?: 'low_stock' | 'out_of_stock';
+}
+
+export interface LowStockByStore {
+  store_id: string;
+  store_code: string;
+  store_name: string;
+  low_stock_count: number;
+  out_of_stock_count: number;
 }
 
 export interface CrossStoreSummaryMetric {
@@ -154,6 +167,13 @@ export interface DashboardMetrics {
   low_stock: LowStockProductMetric[];
   cross_store: CrossStoreSummaryMetric;
   receipt_linked_sales: ReceiptSalesDayMetric[];
+  // New fields (v1.4.1, all have defaults so old responses still work)
+  out_of_stock: LowStockProductMetric[];
+  low_stock_count: number;
+  out_of_stock_count: number;
+  low_stock_by_store: LowStockByStore[];
+  distinct_low_stock_products: number;
+  distinct_out_of_stock_products: number;
 }
 
 // ---------------------------------------------------------------------------

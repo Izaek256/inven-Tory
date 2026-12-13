@@ -1,0 +1,23 @@
+# syntax=docker/dockerfile:1
+
+# Build context: repository root. Keeps images small and secrets out.
+.git
+.github
+**/node_modules
+**/dist
+**/target
+**/.venv
+**/__pycache__
+**/*.pyc
+**/tests
+**/test
+**/.env
+**/.env.*
+!**/.env.example
+apps/desktop
+apps/mobile
+apps/web/src
+docs
+*.md
+!services/api/README.md
+!packages/domain/README.md

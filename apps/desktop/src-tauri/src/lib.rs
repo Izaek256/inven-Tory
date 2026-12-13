@@ -5316,6 +5316,39 @@ pub fn apply_restore_background(
         Ok(result)
     }
 
+    /// Read a runtime app setting (API server URL, restore flags) from kv_store.
+    #[tauri::command]
+    pub fn get_app_setting(key: String) -> Result<Option<String>, String> {
+        let conn = get_conn()?;
+        commands::ensure_schema_tables(&conn)?;
+        let value: Option<String> = conn
+            .query_row(
+                "SELECT value FROM kv_store WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .ok();
+        Ok(value)
+    }
+
+    /// Persist a runtime app setting. An empty value deletes the key.
+    #[tauri::command]
+    pub fn set_app_setting(key: String, value: String) -> Result<(), String> {
+        let conn = get_conn()?;
+        commands::ensure_schema_tables(&conn)?;
+        if value.is_empty() {
+            conn.execute("DELETE FROM kv_store WHERE key = ?1", params![key])
+                .map_err(|e| format!("Failed to clear app setting: {}", e))?;
+        } else {
+            conn.execute(
+                "INSERT OR REPLACE INTO kv_store (key, value, updated_at) VALUES (?1, ?2, ?3)",
+                params![key, value, now_iso()],
+            )
+            .map_err(|e| format!("Failed to save app setting: {}", e))?;
+        }
+        Ok(())
+    }
+
     /// Returns true if a product name/sku looks like a server-side auto-provisioned
     /// placeholder (created when a transaction references an unknown product_id).
     fn is_placeholder_product(sku: &str, name: &str) -> bool {
@@ -6246,29 +6279,62 @@ pub fn apply_restore_background(
         category_distribution.sort_by(|a, b| b["count"].as_i64().cmp(&a["count"].as_i64()));
 
         // ── 9. Stock status by category + low-stock alerts ──
-        //    Classification matches the view: qty <= 0 => out, 0 < qty < 5 => low, else in.
-        const LOW_STOCK_THRESHOLD: i64 = 5;
+        //    Unified rule (matches the server): effective_threshold =
+        //      product.low_stock_threshold ?? DEFAULT_LOW_STOCK_THRESHOLD (5)
+        //    out_of_stock: qty <= 0
+        //    low_stock:    0 < qty < effective_threshold
+        //    in_stock:     qty >= effective_threshold
+        const DEFAULT_LOW_STOCK_THRESHOLD: i64 = 5;
         let mut status_by_cat: std::collections::BTreeMap<String, (i64, i64, i64)> =
             std::collections::BTreeMap::new();
         let mut low_stock: Vec<serde_json::Value> = Vec::new();
+
+        // Fetch per-product thresholds for the products in scope
+        let mut threshold_map: std::collections::HashMap<String, Option<i64>> = std::collections::HashMap::new();
+        {
+            let th_sql = if scoped {
+                format!(
+                    "SELECT p.id, p.low_stock_threshold FROM products p \
+                     JOIN (SELECT DISTINCT product_id FROM stock_balances \
+                           WHERE stock_bucket = 'AVAILABLE' AND store_id = '{}') sb ON sb.product_id = p.id",
+                    sid
+                )
+            } else {
+                "SELECT id, low_stock_threshold FROM products".to_string()
+            };
+            let mut stmt = conn
+                .prepare(&th_sql)
+                .map_err(|e| format!("Failed to prepare threshold query: {}", e))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)))
+                .map_err(|e| format!("Failed to run threshold query: {}", e))?;
+            for row in rows {
+                let (pid, t) = row.map_err(|e| format!("Threshold row error: {}", e))?;
+                threshold_map.insert(pid, t);
+            }
+        }
+
         for (id, name, category) in &products_out {
             let qty = qty_map.get(id).copied().unwrap_or(0);
+            let raw_threshold = threshold_map.get(id).copied().flatten();
+            let eff_threshold = match raw_threshold {
+                Some(t) if t > 0 => t,
+                _ => DEFAULT_LOW_STOCK_THRESHOLD,
+            };
             let entry = status_by_cat.entry(category.clone()).or_insert((0, 0, 0));
             if qty <= 0 {
                 entry.2 += 1;
-            } else if qty < LOW_STOCK_THRESHOLD {
+            } else if qty < eff_threshold {
                 entry.1 += 1;
-            } else {
-                entry.0 += 1;
-            }
-            if qty > 0 && qty < LOW_STOCK_THRESHOLD {
                 low_stock.push(serde_json::json!({
                     "product_id": id,
                     "product_name": name,
                     "current_stock": qty,
-                    "threshold": LOW_STOCK_THRESHOLD,
+                    "threshold": eff_threshold,
                     "category": category,
                 }));
+            } else {
+                entry.0 += 1;
             }
         }
         low_stock.sort_by(|a, b| a["current_stock"].as_i64().cmp(&b["current_stock"].as_i64()));
@@ -6784,6 +6850,14 @@ pub fn apply_restore_background(
         // In practice, the app should restart after restore
         fs::rename(&temp_path, &db_path)
             .map_err(|e| format!("Failed to replace database with backup: {}", e))?;
+
+        if let Ok(conn) = Connection::open(&db_path) {
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO kv_store (key, value, updated_at) \
+                 VALUES ('restored_not_linked', 'true', ?1)",
+                params![now_iso()],
+            );
+        }
 
         Ok(format!("Database restored from '{}'. Please restart the application.", filename))
     }
@@ -7314,6 +7388,11 @@ pub fn apply_restore_background(
             ensure_schema_tables(&restored)?;
             ensure_day_books_tables(&restored)?;
             stamp_canonical_revision(&restored)?;
+            let _ = restored.execute(
+                "INSERT OR REPLACE INTO kv_store (key, value, updated_at) \
+                 VALUES ('restored_not_linked', 'true', ?1)",
+                params![now_iso()],
+            );
 
             let user_count = count_rows(&restored, "SELECT COUNT(*) FROM users");
             let total_tx = count_rows(&restored, "SELECT COUNT(*) FROM inventory_transactions");
@@ -7437,57 +7516,136 @@ pub fn apply_restore_background(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let t_run_start = Instant::now();
     println!("[TAURI-LOG] Initializing invenTory Desktop Shell...");
+    eprintln!("[STARTUP-TIMING] run() entered at t=0ms (this line = run() start)");
 
-    // Initialize local database schema (create tables if they don't exist)
+    // ── Critical startup path ────────────────────────────────────────────────
+    //
+    // Only schema creation runs here, before tauri::Builder::default().run().
+    // This is a no-op on databases that already have the tables (IF NOT EXISTS
+    // guards mean SQLite returns immediately) and takes < 5 ms on a fresh
+    // install on any modern disk.
+    //
+    // Expensive one-time work (FTS index build/repair, stock-snapshot backfill,
+    // schema-revision stamping) is deferred to a background thread that fires
+    // after Tauri starts so the webview and splash screen appear immediately.
     if let Ok(db_path) = get_db_path().into_os_string().into_string() {
+        let t_open = Instant::now();
         if let Ok(conn) = Connection::open(&db_path) {
-            // Persistent WAL mode: better concurrent read/write behaviour than
-            // the default rollback journal and avoids SQLITE_BUSY during sync.
-            // Set once here; the mode is stored in the database file itself so
-            // every later Connection::open inherits it automatically.
+            eprintln!(
+                "[STARTUP-TIMING] DB open took {}ms",
+                t_open.elapsed().as_millis()
+            );
+
+            // Persistent WAL mode.  Set once; stored in the database file itself.
             let _ = conn.pragma_update(None, "journal_mode", "WAL");
             let _ = conn.pragma_update(None, "busy_timeout", 5000);
 
-            // Materialise the local schema on first launch. This used to be
-            // deferred to the first command that needed a table, which meant
-            // a fresh install started up against an empty database and logged
-            // failures for every other startup step below.
+            // ── Core schema (critical, fast) ────────────────────────────────
+            let t_schema = Instant::now();
             if let Err(e) = commands::ensure_schema_tables(&conn) {
                 eprintln!("[TAURI-LOG] Warning: Failed to initialize local schema: {}", e);
             }
+            eprintln!(
+                "[STARTUP-TIMING] ensure_schema_tables took {}ms",
+                t_schema.elapsed().as_millis()
+            );
 
+            // ── Day-books tables (critical, fast) ───────────────────────────
+            let t_daybooks = Instant::now();
             if let Err(e) = ensure_day_books_tables(&conn) {
                 eprintln!("[TAURI-LOG] Warning: Failed to initialize day_books tables: {}", e);
             }
+            eprintln!(
+                "[STARTUP-TIMING] ensure_day_books_tables took {}ms",
+                t_daybooks.elapsed().as_millis()
+            );
 
-            // Backfill today's materialized stock snapshot so analytics have a
-            // same-day anchor on databases created before the snapshot existed.
-            if let Err(e) = commands::backfill_daily_stock_snapshot(&conn) {
-                eprintln!("[TAURI-LOG] Warning: Failed to backfill daily stock snapshot: {}", e);
-            }
-
-            // Build/repair the FTS5 product index ONCE here, at startup —
-            // never inside the per-keystroke search command. While triggers
-            // were broken this ran a full index REBUILD under the global DB
-            // mutex on every keystroke, freezing the window during fast typing.
-            let t_fts = Instant::now();
-            if let Err(e) = commands::ensure_products_fts(&conn) {
-                eprintln!("[TAURI-LOG] Warning: Failed to ensure products_fts: {}", e);
-            } else {
-                eprintln!(
-                    "[SEARCH-TIMING] ensure_products_fts (startup) took {}ms",
-                    t_fts.elapsed().as_millis()
-                );
-            }
-
-            // The schema now matches the canonical migration chain; record the
-            // revision so Alembic does not try to replay 0001-0008 over it.
-            if let Err(e) = commands::stamp_canonical_revision(&conn) {
-                eprintln!("[TAURI-LOG] Warning: Failed to stamp schema revision: {}", e);
-            }
+            eprintln!(
+                "[STARTUP-TIMING] Critical DB init done, total so far {}ms",
+                t_run_start.elapsed().as_millis()
+            );
         }
     }
+
+    // ── Deferred background init ──────────────────────────────────────────────
+    //
+    // Backfill, FTS build/repair and schema-version stamping run here on a
+    // dedicated thread so they never delay the webview from loading.
+    //
+    // Safety:
+    //  - This thread opens its own Connection (never the shared DB_CONN pool),
+    //    so it cannot deadlock with commands that use get_conn().
+    //  - WAL mode allows one writer plus many concurrent readers, so this
+    //    background writer coexists with live read commands.
+    //  - search_products_fts5 falls back to a LIKE scan if products_fts is
+    //    absent or not yet built — correctness is maintained throughout.
+    //  - backfill_daily_stock_snapshot uses INSERT OR IGNORE, so running it
+    //    after startup is idempotent.
+    //  - stamp_canonical_revision uses IF NOT EXISTS / INSERT OR IGNORE, also
+    //    idempotent.
+    std::thread::spawn(|| {
+        let t_bg_start = Instant::now();
+        eprintln!("[STARTUP-BG] Background init thread started");
+
+        let db_path = match get_db_path().into_os_string().into_string() {
+            Ok(p) => p,
+            Err(_) => {
+                eprintln!("[STARTUP-BG] Could not get DB path string — skipping deferred init");
+                return;
+            }
+        };
+
+        let conn = match Connection::open(&db_path) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("[STARTUP-BG] Could not open DB for deferred init: {}", e);
+                return;
+            }
+        };
+        let _ = conn.pragma_update(None, "busy_timeout", 5000);
+
+        // Backfill today's materialized stock snapshot.
+        let t_snap = Instant::now();
+        if let Err(e) = commands::backfill_daily_stock_snapshot(&conn) {
+            eprintln!("[STARTUP-BG] Warning: backfill_daily_stock_snapshot: {}", e);
+        }
+        eprintln!(
+            "[STARTUP-TIMING] backfill_daily_stock_snapshot (bg) took {}ms",
+            t_snap.elapsed().as_millis()
+        );
+
+        // Build/repair the FTS5 product index.  Runs ONCE here; never per-keystroke.
+        let t_fts = Instant::now();
+        if let Err(e) = commands::ensure_products_fts(&conn) {
+            eprintln!("[STARTUP-BG] Warning: ensure_products_fts: {}", e);
+        }
+        eprintln!(
+            "[STARTUP-TIMING] ensure_products_fts (bg) took {}ms",
+            t_fts.elapsed().as_millis()
+        );
+
+        // Stamp the canonical Alembic revision.
+        let t_stamp = Instant::now();
+        if let Err(e) = commands::stamp_canonical_revision(&conn) {
+            eprintln!("[STARTUP-BG] Warning: stamp_canonical_revision: {}", e);
+        }
+        eprintln!(
+            "[STARTUP-TIMING] stamp_canonical_revision (bg) took {}ms",
+            t_stamp.elapsed().as_millis()
+        );
+
+        eprintln!(
+            "[STARTUP-TIMING] Background init done, total bg time {}ms",
+            t_bg_start.elapsed().as_millis()
+        );
+    });
+
+    eprintln!(
+        "[STARTUP-TIMING] About to call tauri::Builder at {}ms from run() start",
+        t_run_start.elapsed().as_millis()
+    );
 
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
@@ -7546,6 +7704,8 @@ pub fn run() {
             commands::update_transaction_sync_statuses,
             commands::get_last_sync_timestamp,
             commands::set_last_sync_timestamp,
+            commands::get_app_setting,
+            commands::set_app_setting,
             commands::upsert_product_from_server,
             commands::upsert_store_from_server,
             commands::upsert_stock_balance_from_server,

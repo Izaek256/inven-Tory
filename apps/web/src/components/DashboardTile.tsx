@@ -17,7 +17,7 @@
 
 import React from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { TrendingUp, TrendingDown, Minus } from 'lucide-react';
+import { TrendingUp, TrendingDown, Minus, ChevronRight } from 'lucide-react';
 import { useCountUp } from '../hooks/useCountUp';
 
 export interface DashboardTileProps {
@@ -56,6 +56,9 @@ export interface DashboardTileProps {
   animDelay?: number;
   /** Tile variant: 'primary' (larger) / 'secondary' (compact) / 'accent' (amber artifact KPI). */
   variant?: 'primary' | 'secondary' | 'accent';
+  /** Makes the tile an interactive button (opens a detail modal). */
+  onClick?: () => void;
+  ariaLabel?: string;
 }
 
 function CountUpValue({ value }: { value: number }): React.ReactElement {
@@ -107,6 +110,8 @@ export function DashboardTile({
   loading = false,
   animDelay,
   variant = 'secondary',
+  onClick,
+  ariaLabel,
 }: DashboardTileProps): React.ReactElement {
   const variantClass =
     variant === 'primary'
@@ -116,9 +121,23 @@ export function DashboardTile({
         : 'web-dashboard-tile--secondary';
   return (
     <div
-      className={`web-dashboard-tile dash-tile web-anim-card flex flex-col h-full ${variantClass}`}
+      className={`web-dashboard-tile dash-tile web-anim-card flex flex-col h-full ${variantClass} ${onClick ? 'web-dashboard-tile--interactive' : ''}`}
       data-testid={testId}
       style={animDelay ? { animationDelay: `${animDelay}ms` } : undefined}
+      onClick={onClick}
+      onKeyDown={
+        onClick
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onClick();
+              }
+            }
+          : undefined
+      }
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      aria-label={ariaLabel ?? (onClick ? `${title} details` : undefined)}
     >
       <div className="web-dashboard-tile__head dash-tile__head">
         {Icon && (
@@ -130,7 +149,12 @@ export function DashboardTile({
             <Icon size={16} color="#fff" />
           </span>
         )}
-        <span className="web-dashboard-tile__title dash-tile__label">{title}</span>
+        <span className="web-dashboard-tile__title dash-tile__label" title={title}>
+          {title}
+        </span>
+        {onClick && (
+          <ChevronRight size={14} className="web-dashboard-tile__chevron" aria-hidden="true" />
+        )}
       </div>
       <div
         className="web-dashboard-tile__value dash-tile__value"

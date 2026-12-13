@@ -20,6 +20,7 @@ for devices belonging to that store.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 
@@ -39,6 +40,17 @@ from app.models.user import User
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/stores", tags=["stores"])
+
+
+async def _pub_store(store_id: str) -> None:
+    """Fire-and-forget SSE notification after a store write."""
+    try:
+        from app.services.event_bus import publish_change
+
+        await publish_change("stores.changed", store_ids=[store_id])
+    except Exception:  # noqa: BLE001, S110
+        pass
+
 
 # ---------------------------------------------------------------------------
 # Freshness thresholds (Section 14.4)
@@ -86,6 +98,8 @@ class StoreListItem(BaseModel):
     address: str | None
     is_active: bool
     is_placeholder: bool
+    # Most recent accepted sync for this store (additive, backward compatible).
+    last_sync_at: datetime | None = None
 
 
 class CreateStoreRequest(BaseModel):
@@ -159,6 +173,20 @@ async def list_stores(
     result = await db.execute(stmt)
     stores = result.scalars().all()
 
+    # One aggregate query for per-store last sync (no N+1).
+    sync_map: dict[str, datetime | None] = {}
+    if stores:
+        sync_stmt = (
+            select(
+                InventoryTransaction.store_id,
+                func.max(InventoryTransaction.server_accepted_at),
+            )
+            .where(InventoryTransaction.store_id.in_([s.id for s in stores]))
+            .group_by(InventoryTransaction.store_id)
+        )
+        for store_id, last_sync in (await db.execute(sync_stmt)).all():
+            sync_map[store_id] = last_sync
+
     return [
         StoreListItem(
             id=store.id,
@@ -167,6 +195,7 @@ async def list_stores(
             address=store.address,
             is_active=bool(store.is_active),
             is_placeholder=store.name.startswith("Auto Store ("),
+            last_sync_at=sync_map.get(store.id),
         )
         for store in stores
     ]
@@ -231,6 +260,7 @@ async def create_store(
         existing_by_id.is_active = True
         await db.commit()
         await db.refresh(existing_by_id)
+        asyncio.ensure_future(_pub_store(existing_by_id.id))
         logger.info(
             "Healed auto-provisioned placeholder store %s into '%s' (%s)",
             store_id,
@@ -278,6 +308,7 @@ async def create_store(
         # Keep the existing ID (which might be different from deterministic)
         await db.commit()
         await db.refresh(existing_code_placeholder)
+        asyncio.ensure_future(_pub_store(existing_code_placeholder.id))
         logger.info(
             "Healed auto-provisioned placeholder store %s (by code match) into '%s' (%s)",
             existing_code_placeholder.id,
@@ -356,6 +387,7 @@ async def create_store(
         db.add(stock_balance)
 
     await db.commit()
+    asyncio.ensure_future(_pub_store(store.id))
 
     return StoreListItem(
         id=store.id,
@@ -390,6 +422,7 @@ async def update_store(
     store.address = request.address
     await db.commit()
     await db.refresh(store)
+    asyncio.ensure_future(_pub_store(store.id))
 
     return StoreListItem(
         id=store.id,
@@ -427,6 +460,7 @@ async def patch_store(
 
     await db.commit()
     await db.refresh(store)
+    asyncio.ensure_future(_pub_store(store.id))
 
     return StoreListItem(
         id=store.id,
@@ -460,6 +494,7 @@ async def toggle_store_active(
     store.is_active = request.is_active
     await db.commit()
     await db.refresh(store)
+    asyncio.ensure_future(_pub_store(store.id))
 
     return StoreListItem(
         id=store.id,

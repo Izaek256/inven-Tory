@@ -52,6 +52,7 @@ describe('Store CRUD & Device Registration (FR-STORE-001–003)', () => {
 
   it('renders store list correctly', async () => {
     renderWithProviders(<SettingsView currentUser={mockAuthSession} onLogout={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('settings-nav-stores'));
 
     await waitFor(() => {
       expect(screen.getByText('ALPHA')).toBeInTheDocument();
@@ -73,6 +74,7 @@ describe('Store CRUD & Device Registration (FR-STORE-001–003)', () => {
     });
 
     renderWithProviders(<SettingsView currentUser={mockAuthSession} onLogout={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('settings-nav-stores'));
 
     await waitFor(() => {
       expect(screen.getByTestId('add-store-btn')).toBeInTheDocument();
@@ -108,6 +110,7 @@ describe('Store CRUD & Device Registration (FR-STORE-001–003)', () => {
     );
 
     renderWithProviders(<SettingsView currentUser={mockAuthSession} onLogout={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('settings-nav-stores'));
 
     await waitFor(() => {
       expect(screen.getByTestId('add-store-btn')).toBeInTheDocument();
@@ -137,6 +140,7 @@ describe('Store CRUD & Device Registration (FR-STORE-001–003)', () => {
     });
 
     renderWithProviders(<SettingsView currentUser={mockAuthSession} onLogout={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('settings-nav-stores'));
 
     await waitFor(() => {
       expect(screen.getByTestId('edit-store-btn-STORE-ALPHA')).toBeInTheDocument();
@@ -173,6 +177,7 @@ describe('Store CRUD & Device Registration (FR-STORE-001–003)', () => {
     });
 
     renderWithProviders(<SettingsView currentUser={mockAuthSession} onLogout={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('settings-nav-stores'));
 
     await waitFor(() => {
       expect(screen.getByTestId('toggle-store-btn-STORE-ALPHA')).toBeInTheDocument();
@@ -195,6 +200,7 @@ describe('Store CRUD & Device Registration (FR-STORE-001–003)', () => {
     });
 
     renderWithProviders(<SettingsView currentUser={mockAuthSession} onLogout={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('settings-nav-stores'));
 
     await waitFor(() => {
       expect(screen.getByTestId('register-device-btn-STORE-ALPHA')).toBeInTheDocument();
@@ -222,6 +228,7 @@ describe('Store CRUD & Device Registration (FR-STORE-001–003)', () => {
     };
 
     renderWithProviders(<SettingsView currentUser={restrictedUser} onLogout={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('settings-nav-stores'));
 
     await waitFor(() => {
       expect(screen.getByTestId('add-store-btn')).toBeInTheDocument();
@@ -279,6 +286,7 @@ describe('Store CRUD & Device Registration (FR-STORE-001–003)', () => {
     });
 
     renderWithProviders(<SettingsView currentUser={mockAuthSession} onLogout={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('settings-nav-stores'));
 
     // Verify initial state - only ALPHA is shown
     await waitFor(() => {

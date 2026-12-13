@@ -2352,3 +2352,13 @@ textarea:focus-visible,
     transform: none;
   }
 }
+
+/* ── Day Books keyboard-selected row ───────────────────────────────────── */
+.it-tr--selected,
+.it-tr--selected:hover {
+  background-color: var(--it-selected-bg) !important;
+  outline: none;
+}
+.it-tr--selected .it-td:first-child {
+  box-shadow: inset 4px 0 0 var(--it-selected-bar);
+}

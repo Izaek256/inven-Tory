@@ -21,6 +21,12 @@ const baseMetrics: DashboardMetrics = {
   low_stock: [],
   cross_store: { products_in_multiple_stores: 2, stores_with_stock: 2, combined_quantity: 500 },
   receipt_linked_sales: [],
+  out_of_stock: [],
+  low_stock_count: 0,
+  out_of_stock_count: 0,
+  low_stock_by_store: [],
+  distinct_low_stock_products: 0,
+  distinct_out_of_stock_products: 0,
 };
 
 function mockAll(): void {

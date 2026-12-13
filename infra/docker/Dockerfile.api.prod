@@ -1,0 +1,51 @@
+# Production API image — no editable installs, no source mounts.
+FROM python:3.12-slim AS builder
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build
+
+COPY packages/domain/ /build/packages/domain/
+COPY services/api/ /build/services/api/
+
+RUN pip install --prefix=/install /build/packages/domain \
+    && pip install --prefix=/install /build/services/api
+
+FROM python:3.12-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    WEB_CONCURRENCY=2 \
+    RUN_MIGRATIONS=true
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpq5 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 10001 --shell /usr/sbin/nologin appuser
+
+COPY --from=builder /install /usr/local
+COPY infra/migrations/ /app/infra/migrations/
+COPY infra/seed/ /app/infra/seed/
+COPY services/api/app/ /app/services/api/app/
+COPY infra/docker/api-entrypoint.sh /usr/local/bin/api-entrypoint.sh
+
+RUN chmod +x /usr/local/bin/api-entrypoint.sh \
+    && mkdir -p /app/services/api \
+    && chown -R appuser:appuser /app
+
+USER appuser
+WORKDIR /app/services/api
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+
+ENTRYPOINT ["/usr/local/bin/api-entrypoint.sh"]

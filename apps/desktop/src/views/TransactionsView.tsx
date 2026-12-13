@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { ArrowLeftRight, RefreshCw, AlertCircle, WifiOff } from 'lucide-react';
 import { getAccessToken } from '../services/tauriAuthService';
+import { getApiBaseUrl } from '../services/appSettings';
 import { getLocalTransactions } from '../services/tauriTransactionService';
 import { Button, Badge, DataTable, EmptyState, ColumnDef, SkeletonTable } from '@invenTory/ui';
 import { useActiveStore } from '../context/StoreContext';
@@ -35,21 +36,14 @@ export const TransactionsView: React.FC = () => {
 
   const LIMIT = 100;
 
-  const getApiBaseUrl = (): string => {
-    const envBaseUrl =
-      typeof import.meta !== 'undefined'
-        ? (import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL
-        : undefined;
-    return (envBaseUrl ?? 'http://localhost:8000/api/v1').replace(/\/+$/, '');
-  };
-
   const apiFetch = useCallback(async (path: string): Promise<Response> => {
     const token = await getAccessToken();
+    const baseUrl = await getApiBaseUrl();
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     };
-    return fetch(`${getApiBaseUrl()}${path}`, { headers });
+    return fetch(`${baseUrl}${path}`, { headers });
   }, []);
 
   const loadTransactions = useCallback(

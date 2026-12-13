@@ -28,3 +28,4 @@ export * from './components/SplashScreen';
 // Utils
 export * from './utils/export';
 export * from './utils/animations';
+export * from './utils/searchHistory';

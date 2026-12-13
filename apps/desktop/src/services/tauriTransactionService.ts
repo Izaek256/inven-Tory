@@ -10,6 +10,7 @@ import {
   StockBucket,
 } from '../types/transaction';
 import { isTauriEnvironment } from './tauriStoreService';
+import { getApiBaseUrl } from './appSettings';
 
 interface ReceiveStockInput {
   store_id: string;
@@ -32,17 +33,15 @@ interface SellStockInput {
 }
 
 function _triggerAutoSync(): void {
-  const envBaseUrl =
-    typeof import.meta !== 'undefined'
-      ? (import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL
-      : undefined;
-  const apiBaseUrl = (envBaseUrl ?? 'http://localhost:8000/api/v1').replace(/\/+$/, '');
-
-  import('./tauriSyncService')
-    .then(({ triggerSync }) => {
-      void triggerSync({ apiBaseUrl }).catch(() => undefined);
-    })
-    .catch(() => undefined);
+  void (async (): Promise<void> => {
+    try {
+      const apiBaseUrl = await getApiBaseUrl();
+      const { triggerSync } = await import('./tauriSyncService');
+      await triggerSync({ apiBaseUrl });
+    } catch {
+      // Offline / unlinked — the outbox keeps queuing.
+    }
+  })();
 }
 
 // ---------------------------------------------------------------------------

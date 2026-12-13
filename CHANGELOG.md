@@ -4,6 +4,61 @@ All notable changes to invenTory are documented in this file. This project adher
 
 ## [Unreleased]
 
+## [1.4.1] — 2026-12-12
+
+### Added
+
+- **Keyboard-first navigation.** `Ctrl+N` expands, focuses or collapses the sidebar from any page; `Ctrl+R` opens Recent receipts on Sale and focuses its search without ever reloading the app. Receipt lists support ArrowUp/ArrowDown highlighting, wrap-around and Enter to load the highlighted receipt in edit mode. The shortcut hint bar now includes both shortcuts.
+- **Runtime server link.** Settings → Sync & server links this device to a central API without rebuilding: URL validation, `/health` check, account verification, first sync, linked status, pending count and last sync. Restored local backups show a "not linked to a server yet" notice until a server is linked.
+- **Sync progress.** The header sync chip shows `Syncing: N left` with a thin progress bar that fills as the pending outbox drains, then `Synced`.
+- **Settings sections.** A left section rail (General, Stores, Sync & server, Backup & restore, Danger zone, About) with arrow-key navigation, one section visible at a time.
+- **About.** Version, update controls, generated What's new from `CHANGELOG.md`, and the shared copyright line.
+- **Production deployment.** Production multi-stage API image, `docker-compose.prod.yml` with Caddy automatic HTTPS, Postgres healthchecks, scheduled `pg_dump` backups, CORS regex support, optional docs disablement in production, Vercel configuration for the web app, and `docs/DEPLOYMENT.md`.
+- **Environment examples and guard.** Commented `.env` examples for root, API, desktop and web, plus `scripts/check_env_examples.js` to catch un-documented `VITE_*` / API settings in CI.
+- **Web dashboard — live data.** `GET /api/v1/events/stream` delivers Server-Sent Events (stock, product, store, sync change notifications). The web dashboard connects automatically; KPI tiles, charts, activity feed and the search index update within ~1.5 s of a desktop sync push. Falls back to 15 s polling when the stream is unavailable. Header shows a Live / Reconnecting / Offline chip.
+- **Web dashboard — instant global search.** `GET /api/v1/products/search-index` returns a compact catalogue with per-store quantities in one request. The web modal loads it once, persists it to IndexedDB, and searches entirely in memory (zero network calls per keystroke). Matches substrings, partial SKUs (`9015-C` / `9015c` / `9015 c`), and handles typos (edit distance ≤ 1 for 4+ char tokens). Results are ranked, capped at 50 with Show more, and use the same coloured store-badge columns as the desktop. Opens with `/` or Ctrl+K. Search history chips (shared with the desktop via `@invenTory/ui`).
+- **Web dashboard — unified low-stock rule.** `DEFAULT_LOW_STOCK_THRESHOLD=5` (configurable). Every place that classifies stock status — API dashboard metrics, `stock-status-by-category`, the in-memory web helper, and the desktop Rust `get_dashboard_analytics` — now uses `product.low_stock_threshold ?? DEFAULT` per (store, product) pair. Products created by the desktop (which default to NULL threshold) are now correctly flagged. Low Stock tile always visible in every scope; Out of Stock tile added; per-store breakdown in the Low Stock tile footer.
+- **Web dashboard — improved server search.** `pg_trgm` extension + 8 trigram GIN indexes (migration 0009). `/products/search` now splits tokens and matches each as a substring (trigram-accelerated), with ranking and similarity-based typo fallback. The SQLite LIKE fallback is unchanged.
+- **Web dashboard — Products view rebuild.** Complete rebuild using the in-memory product index (`/products/search-index`) for instant client-side search, filtering, sorting, and pagination (zero network requests per keystroke). KPI tiles now reflect the whole catalogue slice (not the current page), store columns use the real store list, every product card renders a per-store `CODE : qty` pill for every store (a store with no balance shows 0 in a red pill) inside a fixed-height horizontally scrolling strip, so the distribution stays readable and the card never grows taller as stores are added, all filters work with cascading counts, and the layout is responsive using container queries. URL hash state (`#products?q=...&status=...&store=...&cat=...&brand=...&sort=...&page=...&view=...`) enables shareable links and back/forward navigation. A drawer shows product details without losing scroll/filters. Add Product button is hidden by default (`VITE_WEB_ALLOW_EDIT=false`). Performance with 10,000 products: global search <16ms, filter <1ms, sort <50ms, KPIs <20ms.
+- **Web dashboard — redesigned shell.** One shared search field in the header (typing from any page switches to Products while keeping focus; Esc clears, `/` focuses, Ctrl+K opens Global Product Search), a combined Live/Online/Synced chip, theme toggle and avatar menu with name, role and sign out. Sidebar collapses to an icon rail on desktop; under 768px it is replaced by the bottom navigation (no hamburger or drawer). The dashboard now has one date-range selector, six clickable KPI tiles (one row from ~1100px, balanced rows below, single column on phones) opening live detail modals, low-stock store chips, and a 12-column card grid. Products defaults to a 50-per-page grid whose column count follows the container (5/4/3/2), with 2-up compact cards under 520px.
+- **Shared product-level status helper.** `productLevelStatus` in `stockStatus.ts` implements the confirmed rule: store scope uses that store's status; all-stores scope is Out if total ≤ 0, Low if ANY tracked store is low/out, else In stock. Used by the Products view KPIs and filters.
+- **Shared URL hash state utilities.** `urlHashState.ts` provides `parseProductsHash`, `updateProductsHash`, and `useProductsHashState` hook for view state persistence.
+- **Shared cell flash hook.** `useChangeFlash` hook for flash effect on changed cells (respects `prefers-reduced-motion`).
+- **Shared search history utils.** `loadSearchHistory`, `pushSearchHistory`, `clearSearchHistory` added to `@invenTory/ui` (canonical), removing the duplicate implementation that was in `LiveSearchPanel`.
+
+### Changed
+
+- **Stronger themes.** Retuned light and dark tokens: deeper paper, clearer borders, amber selected/highlighted rows with a 4px left bar, and 2px amber focus outlines. Light border/line and dark surface contrasts now meet WCAG AA.
+- **Sale layout.** Products panel stays visible and live-filtering beside the receipts panel; narrow windows still use the overlay drawer.
+- **Receipt Esc priority.** Esc closes an unchanged saved receipt immediately, closes the receipts panel when the form is empty, and otherwise asks twice before discarding an unsaved receipt.
+
+### Fixed
+
+- Receipt/Products panel no longer disappears when the receipts sidebar opens.
+- Shortcuts are ignored while a modal is open or an IME composition is active.
+- CORS documentation now matches the real `CORS_ORIGINS_RAW` setting (with `CORS_ORIGINS` accepted as an alias).
+- Desktop starts maximized and sale saves are faster.
+
+### Database
+
+- No schema changes. Runtime server URL and restore state use the existing local `kv_store` table.
+- Alembic migration `0009_add_trgm_indexes`: `pg_trgm` extension + 8 trigram GIN indexes on the products table for substring search.
+
+### Fixed — web dashboard data freshness
+
+- Low-stock NULL bug: products created by the desktop (threshold = NULL) were never flagged on the server or web. Fixed by using `DEFAULT_LOW_STOCK_THRESHOLD=5` as the fallback everywhere.
+- Double caching (up to 60 s stale data): removed the manual 30 s cache in `dashboardService.ts`; `apiClient.ts` now only caches GET requests (not POST); React Query manages freshness with a 10 s `staleTime`.
+- `window.location.reload()` on 401: replaced with `set401Handler` → clear token + React Query cache + show login (no reload, no outbox loss).
+- Global search missed partial words, partial SKUs and model codes: now uses trigram-accelerated substring search on the server and in-memory prefix+substring+typo matching on the client.
+- Low Stock tile hidden in the All-stores scope: now always visible with a per-store breakdown.
+
+### Tooling
+
+- Workspace versions aligned at 1.4.1 (desktop, web, mobile, ui, shared-types, Tauri, API).
+- API version string and `/health` now report 1.4.1.
+- New settings: `DEFAULT_LOW_STOCK_THRESHOLD`, `SSE_MAX_CONNECTIONS`, `SSE_HEARTBEAT_SECONDS`, `SEARCH_INDEX_MAX_PRODUCTS` (all with safe defaults; documented in every env example).
+- Load-test helpers: `services/api/scripts/seed_products.py` (10,000 products across stores) and `services/api/scripts/simulate_activity.py` (ledger + balance churn). On SQLite: 10k products + 30k balances in ~16s; 500 simulated events in ~2.8s.
+
 ## [1.4.0] — 2026-12-08
 
 ### Added — Recent Receipts Sidebar & Saved-Receipt Editing
