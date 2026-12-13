@@ -228,10 +228,18 @@ describe('ProductsCatalogView — store distribution', () => {
 
     await waitFor(() => {
       const card = screen.getByTestId('catalog-card-p0');
-      expect(card.querySelectorAll('.catalog-store-chip')).toHaveLength(3);
+      const chips = card.querySelectorAll('.catalog-store-chip');
+      expect(chips).toHaveLength(3);
       expect(card.textContent).toContain('MAIN');
       expect(card.textContent).toContain('DEPOT');
       expect(card.textContent).toContain('STORE3');
+      // p0 has zero quantity in every store: the pill reads `CODE : 0` and is red.
+      for (const chip of Array.from(chips) as HTMLElement[]) {
+        expect(chip.textContent).toBe(
+          `${chip.querySelector('.catalog-store-chip__code')?.textContent}:0`,
+        );
+        expect(chip.style.background).toBe('var(--it-red-surface)');
+      }
     });
   });
 });

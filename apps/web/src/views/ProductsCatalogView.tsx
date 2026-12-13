@@ -493,24 +493,20 @@ export function ProductsCatalogView({
 
   const storeChips = (p: SearchIndexProduct): React.ReactNode => {
     const scopeStores = storeScope ? allStores.filter((s) => s.id === storeScope) : allStores;
-    // Show every store, not just the ones with a balance row, so the card
-    // distribution stays complete as stores are added. Untracked = no row yet.
+    // Every store gets a pill (0 and red when it has no balance) and the strip
+    // scrolls horizontally, so adding stores never makes a card taller.
     return scopeStores.map((s) => {
       const tracked = storeTracked(p, s.id);
       const qty = p.q[s.id] ?? 0;
       const status = productLevelStatus(p.q, p.low_stock_threshold, s.id);
-      const { bg, color } = tracked
-        ? statusColors(status)
-        : { bg: 'var(--it-surface)', color: 'var(--it-text-disabled)' };
+      const { bg, color } = statusColors(status);
       return (
         <span
           key={s.id}
           className="catalog-store-chip"
-          style={{
-            background: tracked && qty !== 0 ? bg : 'var(--it-surface)',
-            color,
-            borderLeftColor: storeAccent(s.id),
-          }}
+          data-testid={`store-chip-${s.id}`}
+          style={{ background: bg, color, borderLeftColor: storeAccent(s.id) }}
+          aria-label={`${s.code}: ${qty} ${p.unit}${tracked ? '' : ' (not stocked)'}`}
           title={
             tracked
               ? `${s.name}: ${qty} ${p.unit} · threshold ${effectiveThreshold(p.low_stock_threshold)}`
@@ -518,7 +514,10 @@ export function ProductsCatalogView({
           }
         >
           <span className="catalog-store-chip__code">{s.code}</span>
-          <span className="catalog-store-chip__qty">{tracked ? qty : '–'}</span>
+          <span className="catalog-store-chip__sep" aria-hidden="true">
+            :
+          </span>
+          <span className="catalog-store-chip__qty">{qty}</span>
         </span>
       );
     });

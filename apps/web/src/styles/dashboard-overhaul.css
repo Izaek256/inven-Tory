@@ -550,10 +550,26 @@
   color: var(--it-text-secondary);
   overflow-wrap: anywhere;
 }
+/* One fixed-height strip that scrolls sideways: adding stores never makes the
+   card taller, and every store stays reachable. */
 .catalog-card__chips {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--it-border-strong) transparent;
+}
+.catalog-card__chips::-webkit-scrollbar {
+  height: 4px;
+}
+.catalog-card__chips::-webkit-scrollbar-thumb {
+  background: var(--it-border-strong);
+}
+.catalog-card__chips > .catalog-store-chip {
+  flex: 0 0 auto;
 }
 .catalog-card__view {
   display: inline-flex;
@@ -578,6 +594,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   opacity: 0.85;
+}
+.catalog-store-chip__sep {
+  opacity: 0.5;
+  margin: 0 -2px;
 }
 .catalog-store-chip__qty {
   font-family: var(--it-font-mono);
