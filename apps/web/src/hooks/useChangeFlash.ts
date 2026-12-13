@@ -29,13 +29,16 @@ export function useChangeFlash<T>(
       }
     }
 
+    // Capture the stable Map once so the cleanup closure never reads a ref.
+    const timeouts = timeoutsRef.current;
+
     // Clear old timeouts
     for (const id of flashingIds) {
       if (!newFlashing.has(id)) {
-        const timeout = timeoutsRef.current.get(id);
+        const timeout = timeouts.get(id);
         if (timeout) {
           clearTimeout(timeout);
-          timeoutsRef.current.delete(id);
+          timeouts.delete(id);
         }
       }
     }
@@ -50,21 +53,21 @@ export function useChangeFlash<T>(
               next.delete(id);
               return next;
             });
-            timeoutsRef.current.delete(id);
+            timeouts.delete(id);
           },
           flashDuration - (now - changes.find((c) => c.id === id)!.timestamp),
         );
-        timeoutsRef.current.set(id, timeout);
+        timeouts.set(id, timeout);
       }
     }
 
     setFlashingIds(newFlashing);
 
     return (): void => {
-      for (const timeout of timeoutsRef.current.values()) {
+      for (const timeout of timeouts.values()) {
         clearTimeout(timeout);
       }
-      timeoutsRef.current.clear();
+      timeouts.clear();
     };
   }, [changes, flashDuration, flashingIds]);
 

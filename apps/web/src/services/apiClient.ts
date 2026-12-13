@@ -24,6 +24,7 @@ function _getBaseUrl(): string {
 const BASE_URL = _getBaseUrl().replace(/\/$/, '');
 
 import { del, get, set } from 'idb-keyval';
+import { clearProductIndex } from '../utils/productIndexStorage';
 
 let _token: string | null = null;
 
@@ -50,10 +51,11 @@ export function setToken(token: string): void {
 }
 
 export function clearToken(): void {
+  const previous = _token;
   _token = null;
   void del('auth_token');
-  // Also clear the persisted search index so a re-login fetches a fresh one
-  void del('productIndex:v1');
+  // Scope the persisted search index to the user and drop it on sign-out.
+  clearProductIndex(previous);
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;

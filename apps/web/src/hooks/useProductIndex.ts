@@ -20,6 +20,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { UseQueryResult } from '@tanstack/react-query';
 import { get as idbGet, set as idbSet } from 'idb-keyval';
 import { getToken } from '../services/apiClient';
+import { productIndexKey } from '../utils/productIndexStorage';
 
 export interface SearchIndexStore {
   id: string;
@@ -51,8 +52,6 @@ export interface ProductIndex {
   deleted_ids?: string[];
 }
 
-const IDB_KEY = 'productIndex:v1';
-
 function getBaseUrl(): string {
   return (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1').replace(/\/$/, '');
 }
@@ -71,18 +70,19 @@ async function fetchIndexFromServer(since?: string): Promise<ProductIndex | null
 }
 
 async function loadOrFetchIndex(): Promise<ProductIndex> {
+  const idbKey = productIndexKey(getToken());
   // Try IndexedDB first
-  const cached: ProductIndex | undefined = await idbGet(IDB_KEY);
+  const cached: ProductIndex | undefined = await idbGet(idbKey);
   if (cached) {
     // Kick off background revalidation (do not await)
     fetchIndexFromServer(cached.version)
       .then(async (fresh) => {
         if (fresh && !fresh.is_delta) {
-          await idbSet(IDB_KEY, fresh);
+          await idbSet(idbKey, fresh);
         } else if (fresh && fresh.is_delta) {
           // Merge delta into cached
           const updated = applyDelta(cached, fresh);
-          await idbSet(IDB_KEY, updated);
+          await idbSet(idbKey, updated);
         }
       })
       .catch(() => {
@@ -94,7 +94,7 @@ async function loadOrFetchIndex(): Promise<ProductIndex> {
   // No cache — fetch full index
   const fresh = await fetchIndexFromServer();
   if (!fresh) throw new Error('Empty response from search-index endpoint');
-  await idbSet(IDB_KEY, fresh).catch(() => {}); // persist; ignore errors
+  await idbSet(idbKey, fresh).catch(() => {}); // persist; ignore errors
   return fresh;
 }
 
@@ -152,7 +152,7 @@ export function useProductIndex(): UseQueryResult<ProductIndex, Error> & {
       if (!delta) return;
       const updated = applyDelta(current, delta);
       queryClient.setQueryData(['productIndex'], updated);
-      await idbSet(IDB_KEY, updated).catch(() => {});
+      await idbSet(productIndexKey(getToken()), updated).catch(() => {});
     } catch {
       // On error, invalidate to trigger a fresh load
       await queryClient.invalidateQueries({ queryKey: ['productIndex'] });

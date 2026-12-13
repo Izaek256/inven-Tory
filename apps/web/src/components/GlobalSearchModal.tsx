@@ -85,6 +85,7 @@ export function GlobalSearchModal({
     setQuery(initialQuery);
     setVisibleCount(PAGE_SIZE);
     setSelectedIndex(-1);
+    setSearchHistory(loadSearchHistory());
   }, [isOpen, initialQuery]);
 
   // Build haystack once per index version
@@ -106,6 +107,15 @@ export function GlobalSearchModal({
 
   const results = allResults.slice(0, visibleCount);
   const hasMore = allResults.length > visibleCount;
+
+  // Keep the highlighted row in view.
+  useEffect(() => {
+    if (selectedIndex < 0) return;
+    const row = results[selectedIndex];
+    if (!row) return;
+    const el = document.querySelector(`[data-row-key="${row.product.id}"]`);
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [selectedIndex, results]);
 
   // Keyboard navigation
   const handleKeyDown = useCallback(
@@ -364,6 +374,7 @@ export function GlobalSearchModal({
                   columns={columns}
                   rows={results}
                   rowKey={(r) => r.product.id}
+                  selectedKey={results[selectedIndex]?.product.id ?? null}
                   data-testid="global-search-results-table"
                 />
               </div>

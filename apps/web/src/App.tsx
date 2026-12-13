@@ -1,14 +1,21 @@
 /**
- * Web dashboard root — mockup-accurate shell (Images 1-3).
+ * Web dashboard root.
  *
  * Layout:
- *   - Top bar: brand + global search (placeholder per page) + online dot + bell + user block
- *   - Sidebar: 4 items with accent left-edge active state, collapsible to icon rail
- *   - Bottom nav below 768px replaces sidebar
- *   - Main content: single dynamic dashboard (store tabs handle single vs multi) + products etc.
+ *   - Top bar: sidebar toggle + brand + ONE shared search field + combined
+ *     live/online status chip + theme button + avatar menu.
+ *   - Sidebar: 4 read-only sections, collapsible to an icon rail.
+ *   - Bottom nav below 768px.
+ *   - Main content: dashboard, products, movements, stores.
+ *
+ * Search:
+ *   - One query state is shared by the header field and the Products toolbar.
+ *   - Typing in the header from any page switches to Products immediately
+ *     and keeps focus/caret in the header field.
+ *   - Ctrl+K opens Global Product Search; "/" focuses the header field.
  */
 
-import React, { useState, useEffect, useCallback, useMemo, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, Suspense, lazy, useRef } from 'react';
 import {
   History,
   Search,
@@ -18,6 +25,8 @@ import {
   Wifi,
   WifiOff,
   RefreshCw,
+  Menu,
+  X,
 } from 'lucide-react';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -33,18 +42,19 @@ import { LoginView } from './views/LoginView';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { listStores, fetchMe, type StoreListItem } from './services/dashboardService';
 import { useLiveEvents } from './hooks/useLiveEvents';
+import { parseProductsHash, updateProductsHash } from './utils/urlHashState';
 import './index.css';
 import './styles/dashboard-phase4.css';
 import './styles/dashboard-mockup.css';
+import './styles/dashboard-overhaul.css';
 import './styles/artifact-theme.css';
 
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 10_000, // 10 s — data is considered fresh for 10 s
-      gcTime: 5 * 60_000, // 5 min — keep inactive data in memory
+      staleTime: 10_000,
+      gcTime: 5 * 60_000,
       retry: (failureCount, error) => {
-        // Don't retry on 4xx client errors
         if (error instanceof Error && /^4\d\d/.test(error.message)) return false;
         return failureCount < 2;
       },
@@ -80,142 +90,11 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'stores', label: 'Stores', icon: StoresIcon },
 ];
 
-// Legacy alias for tests that still use recent-activity id
 const NAV_LEGACY: NavItem[] = [{ id: 'recent-activity', label: 'Recent Activity', icon: History }];
 
 const BOTTOM_NAV_BREAKPOINT = 768;
 const SIDEBAR_WIDTH = 236;
 const SIDEBAR_COLLAPSED_WIDTH = 68;
-
-function TopBar({
-  placeholder,
-  isOnline,
-  me,
-  onLogout,
-  onSearchChange,
-  onSearchSubmit,
-  liveStatus,
-  lastUpdatedAt,
-}: {
-  placeholder: string;
-  isOnline: boolean;
-  me: MeData | null;
-  onLogout: () => void;
-  onSearchChange?: (v: string) => void;
-  onSearchSubmit?: (v: string) => void;
-  liveStatus?: 'live' | 'reconnecting' | 'offline';
-  lastUpdatedAt?: Date | null;
-}): React.ReactElement {
-  const [q, setQ] = useState('');
-  const displayName = me?.full_name || me?.username || 'Isaac Kisuule';
-  const roleLabel = me?.role ? me.role.replace('_', ' ') : 'Store Manager';
-  const initials = displayName
-    .split(' ')
-    .map((p) => p[0])
-    .join('')
-    .slice(0, 2)
-    .toUpperCase();
-
-  return (
-    <header className="app-header app-header--mockup" data-testid="web-header">
-      {/* Brand — mobile only (desktop shows it in the rail); no version chip. */}
-      <div className="topbar-brand" aria-hidden="true">
-        <div className="topbar-brand__mark">
-          <img src="/favicon.svg" alt="" aria-hidden="true" />
-        </div>
-        <strong>invenTory</strong>
-      </div>
-
-      <form
-        className="header-search-wrap"
-        onSubmit={(e): void => {
-          e.preventDefault();
-          onSearchSubmit?.(q);
-        }}
-        role="search"
-        aria-label="Global search"
-      >
-        <Search size={14} className="header-search-icon" aria-hidden="true" />
-        <input
-          className="header-search-input"
-          placeholder={placeholder}
-          value={q}
-          onChange={(e) => {
-            setQ(e.target.value);
-            onSearchChange?.(e.target.value);
-          }}
-          data-testid="topbar-search"
-          aria-label="Global search"
-        />
-      </form>
-
-      <div className="topbar-spacer" />
-
-      <div className="header-controls">
-        {/* Live data status chip */}
-        {liveStatus && (
-          <span
-            className={`header-live-chip header-live-chip--${liveStatus}`}
-            data-testid="live-status-chip"
-            title={
-              liveStatus === 'live'
-                ? lastUpdatedAt
-                  ? `Updated ${Math.round((Date.now() - lastUpdatedAt.getTime()) / 1000)}s ago`
-                  : 'Live'
-                : liveStatus === 'reconnecting'
-                  ? 'Reconnecting to live data stream…'
-                  : 'Offline'
-            }
-          >
-            {liveStatus === 'live' ? (
-              <>
-                <Wifi size={11} aria-hidden="true" /> Live
-              </>
-            ) : liveStatus === 'reconnecting' ? (
-              <>
-                <RefreshCw size={11} className="spin" aria-hidden="true" /> Reconnecting…
-              </>
-            ) : (
-              <>
-                <WifiOff size={11} aria-hidden="true" /> Offline
-              </>
-            )}
-          </span>
-        )}
-
-        <span className="header-online" data-testid="online-indicator">
-          <span
-            className={`header-online__dot ${isOnline ? 'header-online__dot--online' : 'header-online__dot--offline'}`}
-          />
-          {isOnline ? 'Online' : 'Offline'}
-        </span>
-
-        <div className="header-user" data-testid="user-block">
-          <div className="header-avatar" aria-hidden="true">
-            {initials}
-          </div>
-          <div className="header-user__meta">
-            <span className="header-user__name">{displayName}</span>
-            <span className="header-user__role">{roleLabel}</span>
-          </div>
-        </div>
-
-        <ThemeToggle />
-
-        <button
-          className="web-logout-btn"
-          onClick={onLogout}
-          data-testid="logout-btn"
-          title="Sign out"
-          aria-label="Sign out"
-        >
-          <LogOut size={13} aria-hidden="true" />
-          Sign out
-        </button>
-      </div>
-    </header>
-  );
-}
 
 interface MeData {
   id: number;
@@ -224,6 +103,182 @@ interface MeData {
   full_name: string | null;
   role: string;
   assigned_store_id: string | null;
+}
+
+function TopBar({
+  isOnline,
+  me,
+  onLogout,
+  onToggleSidebar,
+  searchQuery,
+  onSearchChange,
+  liveStatus,
+  lastUpdatedAt,
+  searchRef,
+}: {
+  isOnline: boolean;
+  me: MeData | null;
+  onLogout: () => void;
+  onToggleSidebar: () => void;
+  searchQuery: string;
+  onSearchChange: (value: string) => void;
+  liveStatus: 'live' | 'reconnecting' | 'offline';
+  lastUpdatedAt: Date | null;
+  searchRef: React.RefObject<HTMLInputElement>;
+}): React.ReactElement {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const displayName = me?.full_name || me?.username || 'Isaac Kisuule';
+  const roleLabel = me?.role ? me.role.replace(/_/g, ' ') : 'Store Manager';
+  const initials = displayName
+    .split(' ')
+    .map((p) => p[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleClick = (e: MouseEvent): void => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const handleKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleClick);
+    document.addEventListener('keydown', handleKey);
+    return (): void => {
+      document.removeEventListener('mousedown', handleClick);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [menuOpen]);
+
+  const statusLabel =
+    liveStatus === 'live' ? 'Live' : liveStatus === 'reconnecting' ? 'Reconnecting…' : 'Offline';
+  const onlineLabel = isOnline ? 'Online' : 'Offline';
+  const detail =
+    liveStatus === 'live' && lastUpdatedAt
+      ? `Live · updated ${Math.max(0, Math.round((Date.now() - lastUpdatedAt.getTime()) / 1000))}s ago · ${onlineLabel} · Synced`
+      : liveStatus === 'reconnecting'
+        ? `Reconnecting to live data · ${onlineLabel} · polling every 15s`
+        : `Offline · ${onlineLabel}`;
+
+  return (
+    <header className="app-header app-header--mockup" data-testid="web-header">
+      <button
+        className="header-icon-btn header-sidebar-toggle"
+        onClick={onToggleSidebar}
+        aria-label="Toggle navigation"
+        data-testid="sidebar-toggle"
+        title="Toggle navigation"
+      >
+        <Menu size={17} aria-hidden="true" />
+      </button>
+
+      <div className="topbar-brand" aria-hidden="true">
+        <div className="topbar-brand__mark">
+          <img src="/favicon.svg" alt="" />
+        </div>
+        <strong>invenTory</strong>
+      </div>
+
+      <form
+        className="header-search-wrap"
+        onSubmit={(e): void => e.preventDefault()}
+        role="search"
+        aria-label="Global search"
+      >
+        <Search size={14} className="header-search-icon" aria-hidden="true" />
+        <input
+          ref={searchRef}
+          className="header-search-input"
+          placeholder="Search products, SKU, brand, model or category…"
+          value={searchQuery}
+          onChange={(e) => onSearchChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') onSearchChange('');
+          }}
+          data-testid="topbar-search"
+          aria-label="Global search"
+          autoComplete="off"
+          spellCheck={false}
+        />
+      </form>
+
+      <div className="topbar-spacer" />
+
+      <div className="header-controls">
+        <span
+          className={`header-live-chip header-live-chip--${liveStatus}`}
+          data-testid="live-status-chip"
+          title={detail}
+          aria-label={detail}
+        >
+          {liveStatus === 'live' ? (
+            <Wifi size={11} aria-hidden="true" />
+          ) : liveStatus === 'reconnecting' ? (
+            <RefreshCw size={11} className="spin" aria-hidden="true" />
+          ) : (
+            <WifiOff size={11} aria-hidden="true" />
+          )}
+          <span className="header-live-chip__text">
+            {statusLabel}
+            <span className="header-live-chip__sep"> · </span>
+            {onlineLabel}
+          </span>
+        </span>
+
+        <span className="sr-only" data-testid="online-indicator">
+          {onlineLabel}
+        </span>
+
+        <ThemeToggle />
+
+        <div className="header-user-menu" ref={menuRef}>
+          <button
+            className="header-avatar-btn"
+            onClick={() => setMenuOpen((o) => !o)}
+            aria-label={`Account menu for ${displayName}`}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            data-testid="user-block"
+          >
+            <span className="header-avatar" aria-hidden="true">
+              {initials}
+            </span>
+          </button>
+          {menuOpen && (
+            <div className="header-menu" role="menu" data-testid="account-menu">
+              <div className="header-menu__user">
+                <span className="header-menu__name">{displayName}</span>
+                <span className="header-menu__role">{roleLabel}</span>
+              </div>
+              <div className="header-menu__theme">
+                <span>Theme</span>
+                <ThemeToggle />
+              </div>
+              <button
+                className="header-menu__item"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onLogout();
+                }}
+                data-testid="menu-logout"
+              >
+                <LogOut size={14} aria-hidden="true" /> Sign out
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Kept for compatibility/accessibility; the visible sign-out lives in the avatar menu. */}
+        <button className="sr-only" onClick={onLogout} data-testid="logout-btn">
+          Sign out
+        </button>
+      </div>
+    </header>
+  );
 }
 
 function AppShell(): React.ReactElement {
@@ -237,12 +292,13 @@ function AppShell(): React.ReactElement {
   const [isNarrow, setIsNarrow] = useState(
     typeof window !== 'undefined' ? window.innerWidth < BOTTOM_NAV_BREAKPOINT : false,
   );
-  const [topSearch, setTopSearch] = useState('');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState(() => parseProductsHash().q);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   const qc = useQueryClient();
 
-  // Register 401 handler: clear token + query cache, show login (no reload)
   useEffect(() => {
     set401Handler(() => {
       clearToken();
@@ -251,12 +307,6 @@ function AppShell(): React.ReactElement {
     });
   }, [qc]);
 
-  const placeholder = useMemo(() => {
-    if (currentView === 'products') return 'Search products, SKU, brand, model or category...';
-    return 'Search products, stock, receipts, or anything...';
-  }, [currentView]);
-
-  // --- me (current user) via React Query ---
   const meQuery = useQuery({
     queryKey: ['me'],
     queryFn: fetchMe,
@@ -266,7 +316,6 @@ function AppShell(): React.ReactElement {
   });
   const me = meQuery.data ?? null;
 
-  // --- stores via React Query (no more useState + useEffect) ---
   const storesQuery = useQuery({
     queryKey: ['listStores'],
     queryFn: () => listStores(),
@@ -277,27 +326,40 @@ function AppShell(): React.ReactElement {
     () => (storesQuery.data ?? []).map((s: StoreListItem) => s.id),
     [storesQuery.data],
   );
-  const storeMeta = useMemo<Array<{ id: string; code: string; name: string }>>(
+  const storeMeta = useMemo<
+    Array<{ id: string; code: string; name: string; last_sync_at?: string | null }>
+  >(
     () =>
       (storesQuery.data ?? []).map((s: StoreListItem) => ({
         id: s.id,
         code: s.code,
         name: s.name,
+        last_sync_at: s.last_sync_at ?? null,
       })),
     [storesQuery.data],
   );
   const storeListLoading = storesQuery.isPending;
   const storeListError = storesQuery.error?.message ?? null;
 
-  // Compat shim for components that still expect handleRefresh
   const handleRefresh = useCallback((): void => {
     void storesQuery.refetch();
   }, [storesQuery]);
 
+  // Keep the header field in sync with the URL hash (back/forward, deep links).
+  useEffect(() => {
+    const handleHashChange = (): void => setSearchQuery(parseProductsHash().q);
+    window.addEventListener('hashchange', handleHashChange);
+    return (): void => window.removeEventListener('hashchange', handleHashChange);
+  }, []);
+
   useEffect(() => {
     const handleOnline = (): void => setIsOnline(true);
     const handleOffline = (): void => setIsOnline(false);
-    const handleResize = (): void => setIsNarrow(window.innerWidth < BOTTOM_NAV_BREAKPOINT);
+    const handleResize = (): void => {
+      const narrow = window.innerWidth < BOTTOM_NAV_BREAKPOINT;
+      setIsNarrow(narrow);
+      if (!narrow) setMobileNavOpen(false);
+    };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     window.addEventListener('resize', handleResize);
@@ -308,23 +370,26 @@ function AppShell(): React.ReactElement {
     };
   }, []);
 
-  // Global search keyboard shortcuts: "/" (when not in a field) or Ctrl+K
+  // "/" focuses the shared search; Ctrl+K opens Global Product Search.
   useEffect(() => {
     if (!isAuthenticated) return;
     const handleKeyDown = (e: KeyboardEvent): void => {
       const tag = (e.target as HTMLElement).tagName;
-      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
+      const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag);
       if (e.isComposing) return;
-      if (e.key === '/' || (e.ctrlKey && e.key === 'k')) {
+      if (e.ctrlKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setGlobalSearchOpen(true);
+      } else if (e.key === '/' && !typing) {
+        e.preventDefault();
+        setCurrentView('products');
+        requestAnimationFrame(() => searchRef.current?.focus());
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return (): void => window.removeEventListener('keydown', handleKeyDown);
   }, [isAuthenticated]);
 
-  // Live data stream — must be called unconditionally before any early return
   const { status: liveStatus, lastUpdatedAt } = useLiveEvents();
 
   if (!isAuthenticated) {
@@ -332,6 +397,7 @@ function AppShell(): React.ReactElement {
   }
 
   const handleSelectView = (v: NavView): void => {
+    setMobileNavOpen(false);
     if (v === 'stock-movements' || v === 'recent-activity') {
       setCurrentView('stock-movements');
       return;
@@ -339,12 +405,14 @@ function AppShell(): React.ReactElement {
     setCurrentView(v);
   };
 
-  const effectiveView = currentView === 'recent-activity' ? 'stock-movements' : currentView;
-
-  const handleHeaderSearch = (q: string): void => {
-    setTopSearch(q);
-    setGlobalSearchOpen(true);
+  // Shared search: typing anywhere switches to Products immediately while
+  // keeping focus in the header field.
+  const handleSearchChange = (value: string): void => {
+    setSearchQuery(value);
+    if (currentView !== 'products') setCurrentView('products');
   };
+
+  const effectiveView = currentView === 'recent-activity' ? 'stock-movements' : currentView;
 
   const renderView = (): React.ReactElement => {
     const skeleton = (
@@ -358,13 +426,13 @@ function AppShell(): React.ReactElement {
       case 'stock-movements':
         return (
           <Suspense fallback={skeleton}>
-            <RecentActivityView globalSearch={topSearch} />
+            <RecentActivityView globalSearch={searchQuery} />
           </Suspense>
         );
       case 'products':
         return (
           <Suspense fallback={skeleton}>
-            <ProductsCatalogView topSearch={topSearch} />
+            <ProductsCatalogView topSearch={searchQuery} onSearchChange={setSearchQuery} />
           </Suspense>
         );
       case 'stores':
@@ -377,13 +445,24 @@ function AppShell(): React.ReactElement {
       default:
         return (
           <Suspense fallback={skeleton}>
-            <AnalyticsDashboardView me={me} storeMeta={storeMeta} topSearch={topSearch} />
+            <AnalyticsDashboardView
+              me={me}
+              storeMeta={storeMeta}
+              topSearch={searchQuery}
+              onOpenProducts={(status, storeId) => {
+                const next = { ...parseProductsHash() };
+                next.status = status ?? 'all';
+                next.store = storeId ?? 'all';
+                next.page = 1;
+                updateProductsHash(next);
+                setCurrentView('products');
+              }}
+            />
           </Suspense>
         );
     }
   };
 
-  // Bottom nav items for mobile
   const bottomItems: NavItem[] = [
     { id: 'dashboard', label: 'Dashboard', icon: DashboardIcon },
     { id: 'stock-movements', label: 'Movements', icon: MovementsIcon },
@@ -391,9 +470,55 @@ function AppShell(): React.ReactElement {
     { id: 'stores', label: 'Stores', icon: StoresIcon },
   ];
 
+  const navList = (
+    <>
+      <div className="app-sidebar__nav">
+        <div className="nav-caption">Overview</div>
+        {NAV_ITEMS.map((item) => (
+          <button
+            key={item.id}
+            className={`nav-item nav-item--mockup ${effectiveView === item.id ? 'active' : ''}`}
+            data-testid={`nav-${item.id}`}
+            onClick={() => handleSelectView(item.id)}
+            title={collapsed ? item.label : undefined}
+            aria-label={item.label}
+            aria-current={effectiveView === item.id ? 'page' : undefined}
+            onMouseEnter={() => collapsed && setHoveredItem(item.id)}
+            onMouseLeave={() => setHoveredItem(null)}
+            onFocus={() => collapsed && setHoveredItem(item.id)}
+            onBlur={() => setHoveredItem(null)}
+          >
+            <span className="nav-bar" aria-hidden="true" />
+            <item.icon size={16} aria-hidden="true" />
+            {!collapsed && <span style={{ flex: 1, textAlign: 'left' }}>{item.label}</span>}
+            {collapsed && hoveredItem === item.id && (
+              <span className="nav-tooltip">{item.label}</span>
+            )}
+          </button>
+        ))}
+        {NAV_LEGACY.map((item) => (
+          <button
+            key={item.id}
+            className={`nav-item ${effectiveView === 'stock-movements' ? 'active' : ''}`}
+            data-testid={`nav-${item.id}`}
+            onClick={() => handleSelectView(item.id)}
+            style={{ display: 'none' }}
+            aria-hidden="true"
+          >
+            <item.icon size={18} aria-hidden="true" />
+            <span>{item.label}</span>
+          </button>
+        ))}
+      </div>
+      <div className="rail-foot" data-testid="rail-sync-status">
+        <span className="dot" aria-hidden="true" />
+        <span>{isOnline ? 'SYNCED · ONLINE' : 'OFFLINE'}</span>
+      </div>
+    </>
+  );
+
   return (
     <div className="app-container app-container--artifact" data-testid="web-app-container">
-      {/* Rail — full-height dark ink sidebar (artifact .rail), hidden on narrow */}
       {!isNarrow && (
         <aside
           className={`app-sidebar app-sidebar--mockup ${collapsed ? 'app-sidebar--collapsed' : ''}`}
@@ -408,49 +533,7 @@ function AppShell(): React.ReactElement {
               <strong>invenTory</strong>
             </div>
           </div>
-          <div className="app-sidebar__nav">
-            <div className="nav-caption">Overview</div>
-            {NAV_ITEMS.map((item) => (
-              <button
-                key={item.id}
-                className={`nav-item nav-item--mockup ${effectiveView === item.id ? 'active' : ''}`}
-                data-testid={`nav-${item.id}`}
-                onClick={() => handleSelectView(item.id)}
-                title={collapsed ? item.label : undefined}
-                aria-label={item.label}
-                onMouseEnter={() => collapsed && setHoveredItem(item.id)}
-                onMouseLeave={() => setHoveredItem(null)}
-                onFocus={() => collapsed && setHoveredItem(item.id)}
-                onBlur={() => setHoveredItem(null)}
-              >
-                <span className="nav-bar" aria-hidden="true" />
-                <item.icon size={16} aria-hidden="true" />
-                {!collapsed && <span style={{ flex: 1, textAlign: 'left' }}>{item.label}</span>}
-                {collapsed && hoveredItem === item.id && (
-                  <span className="nav-tooltip">{item.label}</span>
-                )}
-              </button>
-            ))}
-            {/* hidden legacy for test compat — Recent Activity */}
-            {NAV_LEGACY.map((item) => (
-              <button
-                key={item.id}
-                className={`nav-item ${effectiveView === 'stock-movements' ? 'active' : ''}`}
-                data-testid={`nav-${item.id}`}
-                onClick={() => handleSelectView(item.id)}
-                style={{ display: 'none' }}
-                aria-hidden="true"
-              >
-                <item.icon size={18} aria-hidden="true" />
-                <span>{item.label}</span>
-              </button>
-            ))}
-          </div>
-
-          <div className="rail-foot" data-testid="rail-sync-status">
-            <span className="dot" aria-hidden="true" />
-            <span>{isOnline ? 'SYNCED · ONLINE' : 'OFFLINE'}</span>
-          </div>
+          {navList}
           <button
             className="sidebar-collapse-btn"
             onClick={() => setCollapsed((c) => !c)}
@@ -468,10 +551,31 @@ function AppShell(): React.ReactElement {
         </aside>
       )}
 
-      {/* Right column — topbar over content only (artifact .col) */}
+      {/* Mobile navigation drawer */}
+      {isNarrow && mobileNavOpen && (
+        <div className="mobile-nav-backdrop" onClick={() => setMobileNavOpen(false)}>
+          <aside
+            className="mobile-nav-drawer"
+            onClick={(e) => e.stopPropagation()}
+            aria-label="Navigation"
+          >
+            <div className="mobile-nav-drawer__head">
+              <strong>invenTory</strong>
+              <button
+                className="header-icon-btn"
+                onClick={() => setMobileNavOpen(false)}
+                aria-label="Close navigation"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            {navList}
+          </aside>
+        </div>
+      )}
+
       <div className="app-main-col">
         <TopBar
-          placeholder={placeholder}
           isOnline={isOnline}
           me={me}
           onLogout={() => {
@@ -479,28 +583,19 @@ function AppShell(): React.ReactElement {
             qc.clear();
             setIsAuthenticated(false);
           }}
-          onSearchChange={setTopSearch}
-          onSearchSubmit={handleHeaderSearch}
+          onToggleSidebar={() => (isNarrow ? setMobileNavOpen((o) => !o) : setCollapsed((c) => !c))}
+          searchQuery={searchQuery}
+          onSearchChange={handleSearchChange}
           liveStatus={liveStatus}
           lastUpdatedAt={lastUpdatedAt}
+          searchRef={searchRef}
         />
 
-        {/* Main Content */}
         <main className="app-content app-content--mockup" data-testid="web-main-content">
           {storeListError && (
-            <div
-              style={{
-                padding: '12px 16px',
-                marginBottom: '16px',
-                backgroundColor: 'var(--it-red-surface)',
-                color: 'var(--it-red-text)',
-                border: '1px solid var(--it-red-border)',
-                borderRadius: 'var(--it-r-md)',
-                fontSize: '14px',
-              }}
-              data-testid="store-list-error"
-            >
+            <div className="store-list-error" data-testid="store-list-error">
               {storeListError}
+              <button onClick={handleRefresh}>Retry</button>
             </div>
           )}
           {renderView()}
@@ -511,7 +606,7 @@ function AppShell(): React.ReactElement {
         isOpen={globalSearchOpen}
         onClose={() => setGlobalSearchOpen(false)}
         stores={storeMeta}
-        initialQuery={topSearch}
+        initialQuery={searchQuery}
       />
 
       {isNarrow && (
