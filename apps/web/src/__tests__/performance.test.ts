@@ -9,6 +9,7 @@
  * Target: < 50 ms for each operation.
  */
 
+/* eslint-disable no-console -- benchmark output is the point of this file */
 import { describe, it, expect, beforeEach } from 'vitest';
 import { buildHaystack, searchProducts } from '../utils/productSearch';
 import { productLevelStatus } from '../utils/stockStatus';
@@ -56,15 +57,18 @@ describe('ProductsCatalogView — performance with 10,000 products', () => {
     storeIds = ['s1', 's2', 's3', 's4', 's5'];
   });
 
-  it('keystroke search < 60 ms', () => {
-    const start = performance.now();
-    const results = searchProducts(haystack, 'Product 1', storeIds, 50);
-    const elapsed = performance.now() - start;
+  it('keystroke search < 16 ms (50-row global search)', () => {
+    // Best of 3 to avoid CI scheduling jitter; this measures pure search work.
+    let elapsed = Number.POSITIVE_INFINITY;
+    let found = 0;
+    for (let i = 0; i < 3; i++) {
+      const start = performance.now();
+      found = searchProducts(haystack, 'Product 1', storeIds, 50).length;
+      elapsed = Math.min(elapsed, performance.now() - start);
+    }
 
-    console.log(
-      `Search with 10,000 products: ${elapsed.toFixed(2)} ms, found ${results.length} results`,
-    );
-    expect(elapsed).toBeLessThan(60);
+    console.log(`Search with 10,000 products: ${elapsed.toFixed(2)} ms, found ${found} results`);
+    expect(elapsed).toBeLessThan(16);
   });
 
   it('filter by category < 50 ms', () => {
@@ -82,6 +86,7 @@ describe('ProductsCatalogView — performance with 10,000 products', () => {
     const start = performance.now();
     const sorted = [...products].sort((a, b) => a.name.localeCompare(b.name));
     const elapsed = performance.now() - start;
+    expect(sorted.length).toBe(10_000);
 
     console.log(`Sort by name with 10,000 products: ${elapsed.toFixed(2)} ms`);
     expect(elapsed).toBeLessThan(50);

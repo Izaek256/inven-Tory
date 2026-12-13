@@ -51,6 +51,20 @@ vi.mock('../services/dashboardService', () => ({
     { id: 's2', code: 'DEPOT', name: 'Depot', is_active: true },
     { id: 's3', code: 'STORE3', name: 'Store 3', is_active: true },
   ]),
+  getProductInventory: vi.fn(async () => ({
+    product_id: 'p0',
+    product_name: 'Product 0',
+    product_sku: 'SKU-000',
+    stores: [],
+    total_quantity: 0,
+  })),
+  getProductHistory: vi.fn(async () => ({
+    product_id: 'p0',
+    product_name: 'Product 0',
+    product_sku: 'SKU-000',
+    rows: [],
+    total_rows: 0,
+  })),
 }));
 
 // Mock fixture: 353 products across 3 stores
@@ -224,8 +238,17 @@ describe('ProductsCatalogView — drawer', () => {
     window.location.hash = '';
   });
 
-  // Drawer tests require proper container width setup - skip for now
-  // The drawer is implemented and tested manually in the browser
+  it('opens the product drawer from a grid card without losing the view', async () => {
+    render(<ProductsCatalogView />, { wrapper });
+
+    fireEvent.click(screen.getByTestId('catalog-card-p0'));
+    expect(await screen.findByTestId('product-drawer')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('Close dialog'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('product-drawer')).not.toBeInTheDocument();
+    });
+  });
 });
 
 describe('ProductsCatalogView — Add Product button', () => {
@@ -252,12 +275,16 @@ describe('ProductsCatalogView — view toggle', () => {
   it('view toggle switches to grid', async () => {
     render(<ProductsCatalogView />, { wrapper });
 
+    // Grid is the default; switch to list first, then back to grid.
+    fireEvent.click(screen.getByLabelText('List view'));
+    await waitFor(() => expect(window.location.hash).toContain('view=list'));
+
     const gridBtn = screen.getByLabelText('Grid view');
     fireEvent.click(gridBtn);
 
     await waitFor(() => {
       expect(gridBtn).toHaveClass('active');
-      expect(window.location.hash).toContain('view=grid');
+      expect(window.location.hash).not.toContain('view=list');
     });
   });
 });

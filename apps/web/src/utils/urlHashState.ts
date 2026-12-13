@@ -1,26 +1,29 @@
 /**
  * URL hash state management for the Products view.
  *
- * Handles parsing and syncing state to/from the URL hash:
- * #products?q=freez&status=low&store=<id>&cat=General&sort=total:desc&page=2&view=grid
+ * #products?q=freez&status=low_stock&store=<id>&cat=General&sort=total:desc&page=2&size=50&view=grid
  *
- * Invalid values fall back to defaults.
+ * Invalid values fall back to defaults. State survives refresh/back/forward
+ * without a router.
  */
 
 import React from 'react';
 
+export type PageSize = 25 | 50 | 100 | 'all';
+
 export interface ProductsHashState {
-  q: string; // search query
+  q: string; // search query (shared with the header field)
   status: 'all' | 'in_stock' | 'low_stock' | 'out_of_stock';
   store: string; // store_id or 'all'
   cat: string; // category or 'all'
   brand: string; // brand or 'all'
   sort: string; // field:asc or field:desc
   page: number;
+  size: PageSize;
   view: 'list' | 'grid';
 }
 
-const DEFAULT_STATE: ProductsHashState = {
+export const DEFAULT_PRODUCTS_STATE: ProductsHashState = {
   q: '',
   status: 'all',
   store: 'all',
@@ -28,23 +31,32 @@ const DEFAULT_STATE: ProductsHashState = {
   brand: 'all',
   sort: 'name:asc',
   page: 1,
-  view: 'list',
+  size: 50,
+  view: 'grid',
 };
 
+function parseSize(raw: string | null): PageSize {
+  if (raw === 'all') return 'all';
+  const n = parseInt(raw ?? '', 10);
+  return n === 25 || n === 100 ? n : 50;
+}
+
 /** Parse the current URL hash into state. Ignores non-products hashes. */
-export function parseProductsHash(): ProductsHashState {
-  const hash = window.location.hash.slice(1); // remove #
-  if (!hash || !hash.startsWith('products')) {
-    return DEFAULT_STATE;
+export function parseProductsHash(
+  hash = typeof window !== 'undefined' ? window.location.hash : '',
+): ProductsHashState {
+  const raw = hash.slice(1); // remove #
+  if (!raw || !raw.startsWith('products')) {
+    return DEFAULT_PRODUCTS_STATE;
   }
 
-  const [prefix, queryString] = hash.split('?');
+  const [prefix, queryString] = raw.split('?');
   if (prefix !== 'products' || !queryString) {
-    return DEFAULT_STATE;
+    return DEFAULT_PRODUCTS_STATE;
   }
 
   const params = new URLSearchParams(queryString);
-  const state: ProductsHashState = { ...DEFAULT_STATE };
+  const state: ProductsHashState = { ...DEFAULT_PRODUCTS_STATE };
 
   if (params.has('q')) state.q = params.get('q') ?? '';
   if (params.has('status')) {
@@ -53,14 +65,18 @@ export function parseProductsHash(): ProductsHashState {
       state.status = s;
     }
   }
-  if (params.has('store')) state.store = params.get('store') ?? 'all';
-  if (params.has('cat')) state.cat = params.get('cat') ?? 'all';
-  if (params.has('brand')) state.brand = params.get('brand') ?? 'all';
-  if (params.has('sort')) state.sort = params.get('sort') ?? DEFAULT_STATE.sort;
+  if (params.has('store')) state.store = params.get('store') || 'all';
+  if (params.has('cat')) state.cat = params.get('cat') || 'all';
+  if (params.has('brand')) state.brand = params.get('brand') || 'all';
+  if (params.has('sort')) {
+    const sort = params.get('sort') ?? '';
+    if (/^[a-z_]+:(asc|desc)$/i.test(sort)) state.sort = sort;
+  }
   if (params.has('page')) {
     const p = parseInt(params.get('page') ?? '1', 10);
     if (!isNaN(p) && p >= 1) state.page = p;
   }
+  state.size = parseSize(params.get('size'));
   if (params.has('view')) {
     const v = params.get('view');
     if (v === 'list' || v === 'grid') state.view = v;
@@ -71,6 +87,7 @@ export function parseProductsHash(): ProductsHashState {
 
 /** Update the URL hash to reflect the current state. */
 export function updateProductsHash(state: ProductsHashState): void {
+  if (typeof window === 'undefined') return;
   const params = new URLSearchParams();
 
   if (state.q) params.set('q', state.q);
@@ -78,14 +95,14 @@ export function updateProductsHash(state: ProductsHashState): void {
   if (state.store !== 'all') params.set('store', state.store);
   if (state.cat !== 'all') params.set('cat', state.cat);
   if (state.brand !== 'all') params.set('brand', state.brand);
-  if (state.sort !== DEFAULT_STATE.sort) params.set('sort', state.sort);
+  if (state.sort !== DEFAULT_PRODUCTS_STATE.sort) params.set('sort', state.sort);
   if (state.page !== 1) params.set('page', String(state.page));
-  if (state.view !== 'list') params.set('view', state.view);
+  if (state.size !== DEFAULT_PRODUCTS_STATE.size) params.set('size', String(state.size));
+  if (state.view !== DEFAULT_PRODUCTS_STATE.view) params.set('view', state.view);
 
   const queryString = params.toString();
   const newHash = queryString ? `#products?${queryString}` : '#products';
 
-  // Only update if changed
   if (window.location.hash !== newHash) {
     window.location.hash = newHash;
   }

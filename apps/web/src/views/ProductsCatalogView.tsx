@@ -1,25 +1,21 @@
 /**
- * Products view — rebuilt for speed, accuracy, and responsiveness.
+ * Products view — read-only global catalogue with per-store distribution.
  *
- * Data model:
- * - Uses in-memory product index (useProductIndex) for instant search/filter/sort
- * - KPI tiles computed from whole catalogue slice, not current page
- * - Store columns from real store list, not page rows
- * - All filters work with cascading counts
- * - URL hash state for shareable links
- * - Live events integration with cell flash
- * - Drawer for product details (doesn't lose scroll/filters)
- * - Responsive using container queries
- * - Add Product button hidden by default (VITE_WEB_ALLOW_EDIT=false)
+ * - Uses the in-memory product index for instant search/filter/sort.
+ * - KPI tiles are computed from the whole filtered slice (status filter
+ *   ignored), so In + Low + Out === Total and paging never changes them.
+ * - Filter options cascade with counts from the whole catalogue.
+ * - All view state lives in the URL hash (refresh/back/forward safe).
+ * - Grid is the default view and follows the CONTAINER width.
+ * - Add Product is removed unless VITE_WEB_ALLOW_EDIT=true.
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Button, EmptyState, Skeleton } from '@invenTory/ui';
+import { Button, EmptyState, Modal, SearchInput, Skeleton } from '@invenTory/ui';
 import {
   Eye,
   Package,
-  Search,
   SlidersHorizontal,
   List,
   LayoutGrid,
@@ -27,19 +23,17 @@ import {
   Store as StoreIcon,
   X,
   Filter,
+  AlertTriangle,
 } from 'lucide-react';
 import { listStores, type StoreListItem } from '../services/dashboardService';
 import { InventoryPanel } from '../components/InventoryPanel';
 import { useProductIndex, type SearchIndexProduct } from '../hooks/useProductIndex';
 import { useLiveEvents } from '../hooks/useLiveEvents';
-import { buildHaystack, searchProducts } from '../utils/productSearch';
-import { productLevelStatus, type StockStatus } from '../utils/stockStatus';
-import { useProductsHashState } from '../utils/urlHashState';
+import { buildHaystack, filterProducts } from '../utils/productSearch';
+import { productLevelStatus, effectiveThreshold, type StockStatus } from '../utils/stockStatus';
+import { useProductsHashState, type ProductsHashState } from '../utils/urlHashState';
 
-const DEFAULT_PAGE_SIZE = 50;
 const PAGE_SIZE_OPTIONS = [25, 50, 100, 'all'] as const;
-
-type PageSizeOption = (typeof PAGE_SIZE_OPTIONS)[number];
 
 interface FilterOption {
   value: string;
@@ -52,100 +46,75 @@ interface KPIData {
   inStock: number;
   lowStock: number;
   outOfStock: number;
-  lowStockByStore: string; // compact breakdown for all-stores scope
 }
 
-/** Compute KPIs from the filtered product set (whole catalogue slice). */
+interface ProductsCatalogViewProps {
+  /** Shared header/toolbar query. */
+  topSearch?: string;
+  onSearchChange?: (query: string) => void;
+}
+
+function statusLabel(status: StockStatus): string {
+  return status === 'in_stock' ? 'In stock' : status === 'low_stock' ? 'Low' : 'Out';
+}
+
+function statusColors(status: StockStatus): { bg: string; color: string } {
+  if (status === 'in_stock')
+    return { bg: 'var(--it-green-surface)', color: 'var(--it-green-text)' };
+  if (status === 'low_stock')
+    return { bg: 'var(--it-amber-surface)', color: 'var(--it-amber-text)' };
+  return { bg: 'var(--it-red-surface)', color: 'var(--it-red-text)' };
+}
+
+function Highlight({ text, query }: { text: string; query: string }): React.ReactElement {
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return <>{text}</>;
+  const lower = text.toLowerCase();
+  let best = -1;
+  let bestLen = 0;
+  for (const token of tokens) {
+    const idx = lower.indexOf(token);
+    if (idx >= 0 && (best === -1 || idx < best)) {
+      best = idx;
+      bestLen = token.length;
+    }
+  }
+  if (best < 0) return <>{text}</>;
+  return (
+    <>
+      {text.slice(0, best)}
+      <mark className="prod-highlight">{text.slice(best, best + bestLen)}</mark>
+      {text.slice(best + bestLen)}
+    </>
+  );
+}
+
 function computeKPIs(products: SearchIndexProduct[], storeScope: string | null): KPIData {
-  let total = 0;
   let inStock = 0;
   let lowStock = 0;
   let outOfStock = 0;
-  const lowByStoreMap = new Map<string, number>();
-
   for (const p of products) {
-    total++;
     const status = productLevelStatus(p.q, p.low_stock_threshold, storeScope);
     if (status === 'in_stock') inStock++;
-    else if (status === 'low_stock') {
-      lowStock++;
-      // Track low stores for breakdown (all-stores scope only)
-      if (!storeScope) {
-        for (const [sid, qty] of Object.entries(p.q)) {
-          const threshold = p.low_stock_threshold ?? 5;
-          if (qty < threshold && qty > 0) {
-            lowByStoreMap.set(sid, (lowByStoreMap.get(sid) ?? 0) + 1);
-          }
-        }
-      }
-    } else outOfStock++;
+    else if (status === 'low_stock') lowStock++;
+    else outOfStock++;
   }
-
-  // Build compact breakdown (store name: count, truncated)
-  let lowStockByStore = '';
-  if (!storeScope && lowByStoreMap.size > 0) {
-    const entries = [...lowByStoreMap.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 3)
-      .map(([sid, count]) => `${sid} ${count}`)
-      .join(' · ');
-    lowStockByStore = entries;
-  }
-
-  return { total, inStock, lowStock, outOfStock, lowStockByStore };
+  return { total: products.length, inStock, lowStock, outOfStock };
 }
 
-/** Extract unique categories with counts from filtered products. */
-function getCategoryOptions(products: SearchIndexProduct[]): FilterOption[] {
+function countBy(
+  products: SearchIndexProduct[],
+  get: (p: SearchIndexProduct) => string | null,
+): Map<string, number> {
   const counts = new Map<string, number>();
   for (const p of products) {
-    counts.set(p.category, (counts.get(p.category) ?? 0) + 1);
+    const key = get(p);
+    if (!key) continue;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  return [
-    { value: 'all', label: 'All Categories', count: products.length },
-    ...[...counts.entries()]
-      .map(([value, count]) => ({ value, label: value, count }))
-      .sort((a, b) => a.label.localeCompare(b.label)),
-  ];
+  return counts;
 }
 
-/** Extract unique brands with counts from filtered products. */
-function getBrandOptions(products: SearchIndexProduct[]): FilterOption[] {
-  const counts = new Map<string, number>();
-  for (const p of products) {
-    if (p.brand) {
-      counts.set(p.brand, (counts.get(p.brand) ?? 0) + 1);
-    }
-  }
-  return [
-    { value: 'all', label: 'All Brands', count: products.length },
-    ...[...counts.entries()]
-      .map(([value, count]) => ({ value, label: value, count }))
-      .sort((a, b) => a.label.localeCompare(b.label)),
-  ];
-}
-
-/** Extract store options from store list. */
-function getStoreOptions(stores: StoreListItem[], products: SearchIndexProduct[]): FilterOption[] {
-  const counts = new Map<string, number>();
-  for (const p of products) {
-    for (const sid of Object.keys(p.q)) {
-      counts.set(sid, (counts.get(sid) ?? 0) + 1);
-    }
-  }
-  return [
-    { value: 'all', label: 'All Stores', count: products.length },
-    ...stores
-      .map((s) => ({
-        value: s.id,
-        label: s.name,
-        count: counts.get(s.id) ?? 0,
-      }))
-      .sort((a, b) => a.label.localeCompare(b.label)),
-  ];
-}
-
-/** Sort products by field and direction. */
 function sortProducts(
   products: SearchIndexProduct[],
   sortField: string,
@@ -156,12 +125,7 @@ function sortProducts(
   sorted.sort((a, b) => {
     let av: string | number;
     let bv: string | number;
-
     switch (sortField) {
-      case 'name':
-        av = a.name;
-        bv = b.name;
-        break;
       case 'category':
         av = a.category;
         bv = b.category;
@@ -171,17 +135,16 @@ function sortProducts(
         bv = Object.values(b.q).reduce((sum, qty) => sum + qty, 0);
         break;
       case 'status': {
-        const statusOrder: Record<StockStatus, number> = {
-          out_of_stock: 0,
-          low_stock: 1,
-          in_stock: 2,
-        };
-        av = statusOrder[productLevelStatus(a.q, a.low_stock_threshold, storeScope)];
-        bv = statusOrder[productLevelStatus(b.q, b.low_stock_threshold, storeScope)];
+        const order: Record<StockStatus, number> = { out_of_stock: 0, low_stock: 1, in_stock: 2 };
+        av = order[productLevelStatus(a.q, a.low_stock_threshold, storeScope)];
+        bv = order[productLevelStatus(b.q, b.low_stock_threshold, storeScope)];
         break;
       }
-      default: {
-        // Store-specific sort
+      case 'name':
+        av = a.name;
+        bv = b.name;
+        break;
+      default:
         if (sortField.startsWith('store_')) {
           const sid = sortField.slice(6);
           av = a.q[sid] ?? 0;
@@ -190,10 +153,7 @@ function sortProducts(
           av = a.name;
           bv = b.name;
         }
-        break;
-      }
     }
-
     if (typeof av === 'number' && typeof bv === 'number') {
       return sortDir === 'asc' ? av - bv : bv - av;
     }
@@ -203,201 +163,238 @@ function sortProducts(
   return sorted;
 }
 
-/** Paginate products. */
-function paginateProducts(
-  products: SearchIndexProduct[],
-  page: number,
-  pageSize: PageSizeOption,
-): SearchIndexProduct[] {
-  if (pageSize === 'all') return products;
-  const start = (page - 1) * pageSize;
-  return products.slice(start, start + pageSize);
+function gridColumns(width: number): number {
+  if (width >= 1040) return 5;
+  if (width >= 900) return 4;
+  if (width >= 720) return 3;
+  return 2;
 }
 
-export function ProductsCatalogView({ topSearch }: { topSearch?: string }): React.ReactElement {
-  // Data fetching
-  const { data: index, isPending: indexLoading, error: indexError } = useProductIndex();
+export function ProductsCatalogView({
+  topSearch,
+  onSearchChange,
+}: ProductsCatalogViewProps): React.ReactElement {
+  const { data: index, isPending: indexLoading, error: indexError, refetch } = useProductIndex();
   const { status: liveStatus, lastUpdatedAt } = useLiveEvents();
   const { data: stores = [] } = useQuery({
     queryKey: ['listStores'],
     queryFn: () => listStores(),
   });
 
-  // URL hash state
   const [hashState, updateHashState] = useProductsHashState();
-
-  // Local state for UI-only things (drawer, filters sheet, etc.)
   const [selectedProduct, setSelectedProduct] = useState<SearchIndexProduct | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [containerWidth, setContainerWidth] = useState(0);
+  const [visibleAll, setVisibleAll] = useState(200);
   const containerRef = useRef<HTMLDivElement>(null);
+  const lastTriggerRef = useRef<HTMLElement | null>(null);
 
-  // Sync topSearch into hash state on mount
+  const query = topSearch !== undefined ? topSearch : hashState.q;
+
+  // Keep the hash in sync with the header field when it drives the view.
   useEffect(() => {
-    if (topSearch !== undefined && hashState.q !== topSearch) {
-      updateHashState({ q: topSearch });
+    if (topSearch !== undefined && topSearch !== hashState.q) {
+      updateHashState({ q: topSearch, page: 1 });
     }
-  }, [topSearch, hashState.q, updateHashState]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [topSearch]);
 
-  // Container query using ResizeObserver
+  const setQuery = useCallback(
+    (value: string) => {
+      updateHashState({ q: value, page: 1 });
+      onSearchChange?.(value);
+    },
+    [updateHashState, onSearchChange],
+  );
+
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
     const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        setContainerWidth(entry.contentRect.width);
-      }
+      for (const entry of entries) setContainerWidth(entry.contentRect.width);
     });
     observer.observe(container);
+    setContainerWidth(container.getBoundingClientRect().width);
     return (): void => observer.disconnect();
   }, []);
 
-  // Responsive breakpoints
-  const isNarrow = containerWidth < 640;
+  const isPhone = containerWidth > 0 && containerWidth < 520;
+  const isNarrow = containerWidth > 0 && containerWidth < 640;
 
-  // Parse sort
+  const storeScope = hashState.store === 'all' ? null : hashState.store;
+  const haystack = useMemo(() => (index ? buildHaystack(index.products) : []), [index]);
+  const allStores = stores as StoreListItem[];
+
+  const storeName = useCallback(
+    (sid: string) => allStores.find((s) => s.id === sid)?.name ?? sid,
+    [allStores],
+  );
+
+  const storeTracked = useCallback(
+    (p: SearchIndexProduct, sid: string) => Object.prototype.hasOwnProperty.call(p.q, sid),
+    [],
+  );
+
+  // --- Filter pipeline -----------------------------------------------------
+  const scopedProducts = useMemo(() => {
+    let products = index?.products ?? [];
+    if (query.trim()) products = filterProducts(haystack, query);
+    if (storeScope) products = products.filter((p) => storeTracked(p, storeScope));
+    return products;
+  }, [index, haystack, query, storeScope, storeTracked]);
+
+  const categoryBase = useMemo(
+    () =>
+      hashState.brand === 'all'
+        ? scopedProducts
+        : scopedProducts.filter((p) => p.brand === hashState.brand),
+    [scopedProducts, hashState.brand],
+  );
+  const brandBase = useMemo(
+    () =>
+      hashState.cat === 'all'
+        ? scopedProducts
+        : scopedProducts.filter((p) => p.category === hashState.cat),
+    [scopedProducts, hashState.cat],
+  );
+
+  const baseProducts = useMemo(
+    () =>
+      scopedProducts.filter(
+        (p) =>
+          (hashState.cat === 'all' || p.category === hashState.cat) &&
+          (hashState.brand === 'all' || p.brand === hashState.brand),
+      ),
+    [scopedProducts, hashState.cat, hashState.brand],
+  );
+
+  const displayProducts = useMemo(
+    () =>
+      hashState.status === 'all'
+        ? baseProducts
+        : baseProducts.filter(
+            (p) => productLevelStatus(p.q, p.low_stock_threshold, storeScope) === hashState.status,
+          ),
+    [baseProducts, hashState.status, storeScope],
+  );
+
+  const kpi = useMemo(() => computeKPIs(baseProducts, storeScope), [baseProducts, storeScope]);
+
+  const categoryOptions: FilterOption[] = useMemo(() => {
+    const counts = countBy(categoryBase, (p) => p.category);
+    return [
+      { value: 'all', label: 'All Categories', count: categoryBase.length },
+      ...[...counts.entries()]
+        .map(([value, count]) => ({ value, label: value, count }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+    ];
+  }, [categoryBase]);
+
+  const brandOptions: FilterOption[] = useMemo(() => {
+    const counts = countBy(brandBase, (p) => p.brand);
+    return [
+      { value: 'all', label: 'All Brands', count: brandBase.length },
+      ...[...counts.entries()]
+        .map(([value, count]) => ({ value, label: value, count }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+    ];
+  }, [brandBase]);
+
+  const storeOptions: FilterOption[] = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of baseProducts) {
+      for (const sid of Object.keys(p.q)) counts.set(sid, (counts.get(sid) ?? 0) + 1);
+    }
+    return [
+      { value: 'all', label: 'All Stores', count: baseProducts.length },
+      ...allStores
+        .map((s) => ({ value: s.id, label: s.name, count: counts.get(s.id) ?? 0 }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+    ];
+  }, [baseProducts, allStores]);
+
+  // --- Sort + paging -------------------------------------------------------
   const [sortField, sortDir] = useMemo(() => {
     const [field, dir] = hashState.sort.split(':');
     return [field || 'name', (dir === 'desc' ? 'desc' : 'asc') as 'asc' | 'desc'];
   }, [hashState.sort]);
 
-  // Apply filters to the whole catalogue
-  const filteredProducts = useMemo(() => {
-    if (!index) return [];
-
-    let products = [...index.products];
-
-    // Text search (in-memory)
-    if (hashState.q) {
-      const haystack = buildHaystack(products);
-      const results = searchProducts(
-        haystack,
-        hashState.q,
-        Object.keys(index.stores),
-        products.length,
-      );
-      products = results.map((r) => r.product);
-    }
-
-    // Store scope
-    const storeScope = hashState.store === 'all' ? null : hashState.store;
-
-    // Category filter
-    if (hashState.cat !== 'all') {
-      products = products.filter((p) => p.category === hashState.cat);
-    }
-
-    // Brand filter
-    if (hashState.brand !== 'all') {
-      products = products.filter((p) => p.brand === hashState.brand);
-    }
-
-    // Status filter
-    if (hashState.status !== 'all') {
-      products = products.filter((p) => {
-        const status = productLevelStatus(p.q, p.low_stock_threshold, storeScope);
-        return status === hashState.status;
-      });
-    }
-
-    return products;
-  }, [index, hashState.q, hashState.store, hashState.cat, hashState.brand, hashState.status]);
-
-  // Sort
-  const sortedProducts = useMemo(() => {
-    const storeScope = hashState.store === 'all' ? null : hashState.store;
-    return sortProducts(filteredProducts, sortField, sortDir, storeScope);
-  }, [filteredProducts, sortField, sortDir, hashState.store]);
-
-  // Paginate
-  const paginatedProducts = useMemo(() => {
-    return paginateProducts(sortedProducts, hashState.page, DEFAULT_PAGE_SIZE);
-  }, [sortedProducts, hashState.page]);
-
-  // KPIs (from whole filtered set, not paginated)
-  const kpi = useMemo(() => {
-    const storeScope = hashState.store === 'all' ? null : hashState.store;
-    return computeKPIs(filteredProducts, storeScope);
-  }, [filteredProducts, hashState.store]);
-
-  // Filter options (cascading counts)
-  const categoryOptions = useMemo(() => getCategoryOptions(filteredProducts), [filteredProducts]);
-  const brandOptions = useMemo(() => getBrandOptions(filteredProducts), [filteredProducts]);
-  const storeOptions = useMemo(
-    () => getStoreOptions(stores, filteredProducts),
-    [stores, filteredProducts],
+  const sortedProducts = useMemo(
+    () => sortProducts(displayProducts, sortField, sortDir, storeScope),
+    [displayProducts, sortField, sortDir, storeScope],
   );
 
-  // Pagination
-  const totalPages = Math.max(1, Math.ceil(sortedProducts.length / DEFAULT_PAGE_SIZE));
+  const pageSize = hashState.size === 'all' ? sortedProducts.length : hashState.size;
+  const totalPages = Math.max(1, Math.ceil(sortedProducts.length / (pageSize || 1)));
   const safePage = Math.min(hashState.page, totalPages);
-  const startIdx = (safePage - 1) * DEFAULT_PAGE_SIZE;
-  const endIdx = Math.min(startIdx + DEFAULT_PAGE_SIZE, sortedProducts.length);
+  const startIdx = (safePage - 1) * (hashState.size === 'all' ? 0 : pageSize);
+  const pageEnd =
+    hashState.size === 'all'
+      ? Math.min(sortedProducts.length, visibleAll)
+      : Math.min(startIdx + pageSize, sortedProducts.length);
+  const pageProducts =
+    hashState.size === 'all'
+      ? sortedProducts.slice(0, visibleAll)
+      : sortedProducts.slice(startIdx, pageEnd);
 
-  // Handlers
+  useEffect(() => {
+    setVisibleAll(200);
+  }, [query, hashState.status, hashState.store, hashState.cat, hashState.brand, hashState.sort]);
+
   const handleSort = useCallback(
     (field: string) => {
-      const newDir = sortField === field && sortDir === 'asc' ? 'desc' : 'asc';
-      updateHashState({ sort: `${field}:${newDir}`, page: 1 });
+      const nextDir = sortField === field && sortDir === 'asc' ? 'desc' : 'asc';
+      updateHashState({ sort: `${field}:${nextDir}`, page: 1 });
     },
     [sortField, sortDir, updateHashState],
   );
 
   const handleStatusClick = useCallback(
-    (status: 'all' | 'in_stock' | 'low_stock' | 'out_of_stock') => {
-      updateHashState({ status: status === hashState.status ? 'all' : status, page: 1 });
+    (status: ProductsHashState['status']) => {
+      updateHashState({ status: hashState.status === status ? 'all' : status, page: 1 });
     },
     [hashState.status, updateHashState],
   );
 
   const handleClearFilters = useCallback(() => {
-    updateHashState({
-      q: '',
-      status: 'all',
-      store: 'all',
-      cat: 'all',
-      brand: 'all',
-      page: 1,
-    });
-  }, [updateHashState]);
+    updateHashState({ q: '', status: 'all', store: 'all', cat: 'all', brand: 'all', page: 1 });
+    onSearchChange?.('');
+  }, [updateHashState, onSearchChange]);
 
   const activeFilterCount = [
-    hashState.q,
+    query.trim().length > 0,
     hashState.status !== 'all',
     hashState.store !== 'all',
     hashState.cat !== 'all',
     hashState.brand !== 'all',
   ].filter(Boolean).length;
 
-  // Determine if we should show the Add Product button
   const allowEdit = import.meta.env.VITE_WEB_ALLOW_EDIT === 'true';
 
-  // Store scope for status computation
-  const storeScope = hashState.store === 'all' ? null : hashState.store;
+  const openProduct = (product: SearchIndexProduct, trigger?: HTMLElement | null): void => {
+    lastTriggerRef.current = trigger ?? (document.activeElement as HTMLElement | null);
+    setSelectedProduct(product);
+  };
 
-  // Loading and error states
+  const closeProduct = (): void => {
+    setSelectedProduct(null);
+    requestAnimationFrame(() => lastTriggerRef.current?.focus());
+  };
+
+  const subtitle = `Global catalogue with per-store stock distribution across ${allStores.length} store${allStores.length === 1 ? '' : 's'}`;
+
+  // --- Loading / error -----------------------------------------------------
   if (indexLoading && !index) {
     return (
       <div className="web-catalog-view" ref={containerRef} data-testid="products-catalog-view">
         <div className="prod-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: 0,
-                background: 'var(--it-amber-surface)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: 'var(--it-amber-text)',
-              }}
-            >
+          <div className="prod-header__left">
+            <span className="prod-header__icon">
               <Package size={20} aria-hidden="true" />
             </span>
             <div>
               <h2 className="prod-header__title">Products</h2>
-              <p className="prod-header__subtitle">Loading catalogue...</p>
+              <p className="prod-header__subtitle">Loading catalogue…</p>
             </div>
           </div>
         </div>
@@ -420,67 +417,153 @@ export function ProductsCatalogView({ topSearch }: { topSearch?: string }): Reac
   if (indexError) {
     return (
       <div className="web-catalog-view" ref={containerRef} data-testid="products-catalog-view">
-        <div className="prod-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: 0,
-                background: 'var(--it-amber-surface)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: 'var(--it-amber-text)',
-              }}
-            >
-              <Package size={20} aria-hidden="true" />
-            </span>
-            <div>
-              <h2 className="prod-header__title">Products</h2>
-              <p className="prod-header__subtitle">Failed to load catalogue</p>
-            </div>
-          </div>
-        </div>
         <EmptyState
           variant="error"
           heading="Failed to load catalogue"
           body={indexError instanceof Error ? indexError.message : 'Unknown error'}
-          action={<Button onClick={() => window.location.reload()}>Retry</Button>}
+          action={<Button onClick={() => void refetch()}>Retry</Button>}
           data-testid="catalog-error"
         />
       </div>
     );
   }
 
+  const percent = (n: number): string =>
+    kpi.total > 0 ? `${((n / kpi.total) * 100).toFixed(1)}% of total` : '0% of total';
+
+  const kpiTiles: Array<{
+    key: ProductsHashState['status'];
+    testId: string;
+    label: string;
+    value: number;
+    accent: string;
+    icon: React.ReactNode;
+  }> = [
+    {
+      key: 'all',
+      testId: 'summary-total',
+      label: 'Total Products',
+      value: kpi.total,
+      accent: 'var(--it-green)',
+      icon: <Package size={18} color="#fff" />,
+    },
+    {
+      key: 'in_stock',
+      testId: 'summary-instock',
+      label: 'In Stock',
+      value: kpi.inStock,
+      accent: 'var(--it-blue)',
+      icon: <StoreIcon size={18} color="#fff" />,
+    },
+    {
+      key: 'low_stock',
+      testId: 'summary-lowstock',
+      label: 'Low Stock',
+      value: kpi.lowStock,
+      accent: 'var(--it-amber)',
+      icon: <SlidersHorizontal size={18} color="#fff" />,
+    },
+    {
+      key: 'out_of_stock',
+      testId: 'summary-outstock',
+      label: 'Out of Stock',
+      value: kpi.outOfStock,
+      accent: 'var(--it-red)',
+      icon: <AlertTriangle size={18} color="#fff" />,
+    },
+  ];
+
+  const storeChips = (p: SearchIndexProduct): React.ReactNode => {
+    const scopeStores = storeScope ? allStores.filter((s) => s.id === storeScope) : allStores;
+    return scopeStores
+      .filter((s) => storeTracked(p, s.id))
+      .map((s) => {
+        const qty = p.q[s.id] ?? 0;
+        const status = productLevelStatus(p.q, p.low_stock_threshold, s.id);
+        const { bg, color } = statusColors(status);
+        return (
+          <span
+            key={s.id}
+            className="catalog-store-chip"
+            style={{ background: qty === 0 ? 'var(--it-surface)' : bg, color }}
+            title={`${qty} ${p.unit} · threshold ${effectiveThreshold(p.low_stock_threshold)}`}
+          >
+            {s.code}: {qty}
+          </span>
+        );
+      });
+  };
+
+  const renderCards = (items: SearchIndexProduct[]): React.ReactElement => (
+    <div
+      className="web-product-cards catalog-grid"
+      data-testid="catalog-cards"
+      style={{
+        gridTemplateColumns: `repeat(${gridColumns(containerWidth || 1200)}, minmax(0, 1fr))`,
+      }}
+    >
+      {items.map((p) => {
+        const totalQty = Object.values(p.q).reduce((sum, qty) => sum + qty, 0);
+        return (
+          <div
+            className={`web-product-card catalog-card ${isPhone ? 'catalog-card--phone' : ''}`}
+            key={p.id}
+            data-testid={`catalog-card-${p.id}`}
+            onClick={(e) => openProduct(p, e.currentTarget)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                openProduct(p, e.currentTarget);
+              }
+            }}
+            role="button"
+            tabIndex={0}
+          >
+            <div className="catalog-card__top">
+              <span className="web-cell-product__name catalog-card__name" title={p.name}>
+                <Highlight text={p.name} query={query} />
+              </span>
+              <span className="web-cell-mono catalog-card__total" title={`${totalQty} units`}>
+                {totalQty.toLocaleString()}
+              </span>
+            </div>
+            <div className="catalog-card__meta web-cell-mono">
+              <span title={p.sku}>
+                <Highlight text={p.sku} query={query} />
+              </span>
+              {p.model ? ` · ${p.model}` : ''} · <Highlight text={p.category} query={query} />
+            </div>
+            <div className="catalog-card__chips">{storeChips(p)}</div>
+            {!isPhone && (
+              <div className="prod-card__foot">
+                <span className="catalog-card__view">
+                  <Eye size={14} aria-hidden="true" /> View
+                </span>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+
   return (
     <div className="web-catalog-view" ref={containerRef} data-testid="products-catalog-view">
       {/* Header */}
       <div className="prod-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: 0,
-              background: 'var(--it-amber-surface)',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'var(--it-amber-text)',
-            }}
-          >
+        <div className="prod-header__left">
+          <span className="prod-header__icon">
             <Package size={20} aria-hidden="true" />
           </span>
           <div>
             <h2 className="prod-header__title">Products</h2>
             <p className="prod-header__subtitle">
-              Global catalogue with per-store stock distribution across {stores.length} store
-              {stores.length === 1 ? '' : 's'}
+              {subtitle}
               {liveStatus === 'live' && lastUpdatedAt && (
-                <span style={{ marginLeft: 8, color: 'var(--it-green)', fontSize: 12 }}>
+                <span className="prod-live-chip" data-testid="products-live-chip">
                   Live · updated{' '}
-                  {Math.floor((Date.now() - new Date(lastUpdatedAt).getTime()) / 1000)}s ago
+                  {Math.max(0, Math.floor((Date.now() - new Date(lastUpdatedAt).getTime()) / 1000))}
+                  s ago
                 </span>
               )}
             </p>
@@ -493,210 +576,115 @@ export function ProductsCatalogView({ topSearch }: { topSearch?: string }): Reac
         )}
       </div>
 
-      {/* KPI Tiles */}
+      {/* KPI tiles — computed from the whole filtered slice */}
       <div className="prod-summary" data-testid="prod-summary-tiles">
-        <div
-          className="summary-tile"
-          data-testid="summary-total"
-          onClick={() => handleStatusClick('all')}
-          onKeyDown={(e) => e.key === 'Enter' && handleStatusClick('all')}
-          role="button"
-          tabIndex={0}
-          style={{ cursor: 'pointer', outline: 'none' }}
-        >
-          <div className="summary-tile__head">
-            <span className="summary-tile__icon" style={{ background: 'var(--it-green)' }}>
-              <Package size={18} color="#fff" />
-            </span>
-            <span className="summary-tile__label">Total Products</span>
-          </div>
-          <span className="summary-tile__value">{kpi.total.toLocaleString()}</span>
-          <span className="summary-tile__meta">
-            {kpi.total === index?.products.length
-              ? 'of catalogue'
-              : `of ${index?.products.length.toLocaleString()} in catalogue`}
-          </span>
-          <div className="summary-tile__bar">
+        {kpiTiles.map((tile) => {
+          const active = hashState.status === tile.key;
+          return (
             <div
-              className="summary-tile__bar-fill"
-              style={{ width: '100%', background: 'var(--it-green)' }}
-            />
-          </div>
-        </div>
-        <div
-          className="summary-tile"
-          data-testid="summary-instock"
-          onClick={() => handleStatusClick('in_stock')}
-          onKeyDown={(e) => e.key === 'Enter' && handleStatusClick('in_stock')}
-          role="button"
-          tabIndex={0}
-          style={{
-            cursor: 'pointer',
-            outline: 'none',
-            border: hashState.status === 'in_stock' ? '2px solid var(--it-blue)' : undefined,
-          }}
-        >
-          <div className="summary-tile__head">
-            <span className="summary-tile__icon" style={{ background: 'var(--it-blue)' }}>
-              <StoreIcon size={18} color="#fff" />
-            </span>
-            <span className="summary-tile__label">In Stock</span>
-          </div>
-          <span className="summary-tile__value">{kpi.inStock.toLocaleString()}</span>
-          <span className="summary-tile__meta">
-            {((kpi.inStock / kpi.total) * 100).toFixed(1)}% of total
-          </span>
-          <div className="summary-tile__bar">
-            <div
-              className="summary-tile__bar-fill"
-              style={{ width: `${(kpi.inStock / kpi.total) * 100}%`, background: 'var(--it-blue)' }}
-            />
-          </div>
-        </div>
-        <div
-          className="summary-tile"
-          data-testid="summary-lowstock"
-          onClick={() => handleStatusClick('low_stock')}
-          onKeyDown={(e) => e.key === 'Enter' && handleStatusClick('low_stock')}
-          role="button"
-          tabIndex={0}
-          style={{
-            cursor: 'pointer',
-            outline: 'none',
-            border: hashState.status === 'low_stock' ? '2px solid var(--it-amber)' : undefined,
-          }}
-        >
-          <div className="summary-tile__head">
-            <span className="summary-tile__icon" style={{ background: 'var(--it-amber)' }}>
-              <SlidersHorizontal size={18} color="#fff" />
-            </span>
-            <span className="summary-tile__label">Low Stock</span>
-          </div>
-          <span className="summary-tile__value">{kpi.lowStock.toLocaleString()}</span>
-          <span className="summary-tile__meta">
-            {((kpi.lowStock / kpi.total) * 100).toFixed(1)}% of total
-          </span>
-          {kpi.lowStockByStore && (
-            <span
-              className="summary-tile__meta"
-              style={{ fontSize: 10, color: 'var(--it-text-tertiary)' }}
-              title={kpi.lowStockByStore}
+              key={tile.testId}
+              className={`summary-tile ${active ? 'summary-tile--active' : ''}`}
+              data-testid={tile.testId}
+              onClick={() => handleStatusClick(tile.key)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handleStatusClick(tile.key);
+                }
+              }}
+              role="button"
+              tabIndex={0}
+              aria-pressed={active}
+              style={active ? { border: `2px solid ${tile.accent}` } : undefined}
             >
-              {kpi.lowStockByStore}
-            </span>
-          )}
-          <div className="summary-tile__bar">
-            <div
-              className="summary-tile__bar-fill"
-              style={{
-                width: `${(kpi.lowStock / kpi.total) * 100}%`,
-                background: 'var(--it-amber)',
-              }}
-            />
-          </div>
-        </div>
-        <div
-          className="summary-tile"
-          data-testid="summary-outstock"
-          onClick={() => handleStatusClick('out_of_stock')}
-          onKeyDown={(e) => e.key === 'Enter' && handleStatusClick('out_of_stock')}
-          role="button"
-          tabIndex={0}
-          style={{
-            cursor: 'pointer',
-            outline: 'none',
-            border: hashState.status === 'out_of_stock' ? '2px solid var(--it-red)' : undefined,
-          }}
-        >
-          <div className="summary-tile__head">
-            <span className="summary-tile__icon" style={{ background: 'var(--it-red)' }}>
-              <Package size={18} color="#fff" />
-            </span>
-            <span className="summary-tile__label">Out of Stock</span>
-          </div>
-          <span className="summary-tile__value">{kpi.outOfStock.toLocaleString()}</span>
-          <span className="summary-tile__meta">
-            {((kpi.outOfStock / kpi.total) * 100).toFixed(1)}% of total
-          </span>
-          <div className="summary-tile__bar">
-            <div
-              className="summary-tile__bar-fill"
-              style={{
-                width: `${(kpi.outOfStock / kpi.total) * 100}%`,
-                background: 'var(--it-red)',
-              }}
-            />
-          </div>
-        </div>
+              <div className="summary-tile__head">
+                <span className="summary-tile__icon" style={{ background: tile.accent }}>
+                  {tile.icon}
+                </span>
+                <span className="summary-tile__label">{tile.label}</span>
+              </div>
+              <span className="summary-tile__value">{tile.value.toLocaleString()}</span>
+              <span className="summary-tile__meta">
+                {tile.key === 'all' ? 'of catalogue' : percent(tile.value)}
+              </span>
+              <div className="summary-tile__bar">
+                <div
+                  className="summary-tile__bar-fill"
+                  style={{
+                    width: `${kpi.total > 0 ? (tile.value / kpi.total) * 100 : 0}%`,
+                    background: tile.accent,
+                  }}
+                />
+              </div>
+            </div>
+          );
+        })}
       </div>
 
       {/* Filters */}
       <div className="prod-filters" data-testid="prod-filters">
-        <div className="prod-filters__search">
-          <Search size={16} aria-hidden="true" />
-          <input
-            value={hashState.q}
-            onChange={(e) => updateHashState({ q: e.target.value, page: 1 })}
-            placeholder="Search products..."
-            data-testid="catalog-search"
+        <div className="prod-search-wrap">
+          <SearchInput
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setQuery('');
+            }}
+            placeholder="Search products, SKU, brand, model or category…"
             aria-label="Search products"
+            data-testid="catalog-search"
           />
-          {hashState.q && (
+          {query && (
             <button
-              onClick={() => updateHashState({ q: '', page: 1 })}
+              type="button"
+              className="prod-search-clear"
+              onClick={() => setQuery('')}
               aria-label="Clear search"
-              style={{
-                background: 'none',
-                border: 'none',
-                cursor: 'pointer',
-                color: 'var(--it-text-secondary)',
-              }}
             >
               <X size={14} />
             </button>
           )}
         </div>
 
-        {!isNarrow && (
-          <>
+        {!isNarrow &&
+          [
+            {
+              testId: 'filter-category',
+              label: 'Category',
+              value: hashState.cat,
+              options: categoryOptions,
+              onChange: (v: string) => updateHashState({ cat: v, page: 1 }),
+            },
+            {
+              testId: 'filter-brand',
+              label: 'Brand',
+              value: hashState.brand,
+              options: brandOptions,
+              onChange: (v: string) => updateHashState({ brand: v, page: 1 }),
+            },
+            {
+              testId: 'filter-store',
+              label: 'Store',
+              value: hashState.store,
+              options: storeOptions,
+              onChange: (v: string) => updateHashState({ store: v, page: 1 }),
+            },
+          ].map((f) => (
             <select
+              key={f.testId}
               className="prod-select"
-              value={hashState.cat}
-              onChange={(e) => updateHashState({ cat: e.target.value, page: 1 })}
-              data-testid="filter-category"
+              aria-label={f.label}
+              value={f.value}
+              onChange={(e) => f.onChange(e.target.value)}
+              data-testid={f.testId}
             >
-              {categoryOptions.map((opt) => (
+              {f.options.map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   {opt.label} ({opt.count})
                 </option>
               ))}
             </select>
-            <select
-              className="prod-select"
-              value={hashState.brand}
-              onChange={(e) => updateHashState({ brand: e.target.value, page: 1 })}
-              data-testid="filter-brand"
-            >
-              {brandOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label} ({opt.count})
-                </option>
-              ))}
-            </select>
-            <select
-              className="prod-select"
-              value={hashState.store}
-              onChange={(e) => updateHashState({ store: e.target.value, page: 1 })}
-              data-testid="filter-store"
-            >
-              {storeOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label} ({opt.count})
-                </option>
-              ))}
-            </select>
-          </>
-        )}
+          ))}
 
         {isNarrow && (
           <button
@@ -704,29 +692,29 @@ export function ProductsCatalogView({ topSearch }: { topSearch?: string }): Reac
             onClick={() => setFiltersOpen(true)}
             aria-label="Filters"
             style={{ position: 'relative' }}
+            data-testid="filters-button"
           >
             <Filter size={16} />
             {activeFilterCount > 0 && (
-              <span
-                style={{
-                  position: 'absolute',
-                  top: -4,
-                  right: -4,
-                  width: 16,
-                  height: 16,
-                  borderRadius: 999,
-                  background: 'var(--it-red)',
-                  color: '#fff',
-                  fontSize: 10,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                {activeFilterCount}
-              </span>
+              <span className="catalog-filter-badge">{activeFilterCount}</span>
             )}
           </button>
+        )}
+
+        {isNarrow && (
+          <select
+            className="prod-select"
+            aria-label="Sort"
+            value={hashState.sort}
+            onChange={(e) => updateHashState({ sort: e.target.value, page: 1 })}
+            data-testid="sort-select"
+          >
+            <option value="name:asc">Name A–Z</option>
+            <option value="name:desc">Name Z–A</option>
+            <option value="category:asc">Category</option>
+            <option value="total:desc">Total stock</option>
+            <option value="status:asc">Status</option>
+          </select>
         )}
 
         <div className="prod-toggle" data-testid="view-toggle">
@@ -749,300 +737,208 @@ export function ProductsCatalogView({ topSearch }: { topSearch?: string }): Reac
         </div>
       </div>
 
-      {/* Active filters */}
-      {activeFilterCount > 0 && (
-        <div
-          style={{
-            display: 'flex',
-            gap: 8,
-            alignItems: 'center',
-            marginBottom: 14,
-            flexWrap: 'wrap',
-          }}
-        >
-          <span style={{ fontSize: 13, color: 'var(--it-text-secondary)' }}>
-            Showing {sortedProducts.length} of {index?.products.length ?? 0} products
-          </span>
-          {hashState.status !== 'all' && (
-            <span
-              className="filter-chip"
-              onClick={() => updateHashState({ status: 'all', page: 1 })}
-            >
-              Status: {hashState.status} <X size={12} />
-            </span>
-          )}
-          {hashState.cat !== 'all' && (
-            <span className="filter-chip" onClick={() => updateHashState({ cat: 'all', page: 1 })}>
-              Category: {hashState.cat} <X size={12} />
-            </span>
-          )}
-          {hashState.brand !== 'all' && (
-            <span
-              className="filter-chip"
-              onClick={() => updateHashState({ brand: 'all', page: 1 })}
-            >
-              Brand: {hashState.brand} <X size={12} />
-            </span>
-          )}
-          {hashState.store !== 'all' && (
-            <span
-              className="filter-chip"
-              onClick={() => updateHashState({ store: 'all', page: 1 })}
-            >
-              Store: {hashState.store} <X size={12} />
-            </span>
-          )}
+      {/* Active filters + result count */}
+      <div className="prod-active-filters" data-testid="active-filters">
+        <span className="prod-result-count">
+          Showing {sortedProducts.length === 0 ? 0 : startIdx + 1}–
+          {hashState.size === 'all' ? pageEnd : Math.min(pageEnd, sortedProducts.length)} of{' '}
+          {sortedProducts.length} products
+        </span>
+        {query && (
+          <button className="filter-chip" onClick={() => setQuery('')}>
+            Search: {query} <X size={12} />
+          </button>
+        )}
+        {hashState.status !== 'all' && (
           <button
-            onClick={handleClearFilters}
-            style={{
-              background: 'none',
-              border: 'none',
-              color: 'var(--it-blue)',
-              fontSize: 13,
-              cursor: 'pointer',
-            }}
+            className="filter-chip"
+            onClick={() => updateHashState({ status: 'all', page: 1 })}
           >
+            Status: {hashState.status.replace('_', ' ')} <X size={12} />
+          </button>
+        )}
+        {hashState.cat !== 'all' && (
+          <button className="filter-chip" onClick={() => updateHashState({ cat: 'all', page: 1 })}>
+            Category: {hashState.cat} <X size={12} />
+          </button>
+        )}
+        {hashState.brand !== 'all' && (
+          <button
+            className="filter-chip"
+            onClick={() => updateHashState({ brand: 'all', page: 1 })}
+          >
+            Brand: {hashState.brand} <X size={12} />
+          </button>
+        )}
+        {hashState.store !== 'all' && (
+          <button
+            className="filter-chip"
+            onClick={() => updateHashState({ store: 'all', page: 1 })}
+          >
+            Store: {storeName(hashState.store)} <X size={12} />
+          </button>
+        )}
+        {activeFilterCount > 0 && (
+          <button className="prod-clear-all" onClick={handleClearFilters}>
             Clear all
           </button>
-        </div>
-      )}
+        )}
+      </div>
 
-      {/* Table/Grid */}
+      {/* Grid / list */}
       {sortedProducts.length === 0 ? (
         <EmptyState
           heading="No products found"
-          body="No products match the search criteria."
+          body="No products match the current search and filters."
           action={<Button onClick={handleClearFilters}>Clear filters</Button>}
           data-testid="catalog-empty"
         />
       ) : (
         <>
-          {isNarrow || hashState.view === 'grid' ? (
-            <div
-              className="web-product-cards"
-              data-testid="catalog-cards"
-              style={
-                hashState.view === 'grid' && !isNarrow
-                  ? {
-                      gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
-                      display: 'grid',
-                      gap: 12,
-                    }
-                  : undefined
-              }
-            >
-              {paginatedProducts.map((p) => {
-                const totalQty = Object.values(p.q).reduce((sum, qty) => sum + qty, 0);
-                return (
-                  <div
-                    className="web-product-card"
-                    key={p.id}
-                    data-testid={`catalog-card-${p.id}`}
-                    onClick={() => setSelectedProduct(p)}
-                    onKeyDown={(e) => e.key === 'Enter' && setSelectedProduct(p)}
-                    role="button"
-                    tabIndex={0}
-                    style={{
-                      border: '1px solid var(--it-border)',
-                      borderRadius: 0,
-                      background: 'var(--it-card)',
-                      padding: 12,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 8,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                      <span style={{ display: 'flex', flexDirection: 'column' }}>
-                        <span className="web-cell-product__name" style={{ fontWeight: 600 }}>
-                          {p.name}
-                        </span>
-                        <span
-                          className="web-cell-mono"
-                          style={{ fontSize: 11, color: 'var(--it-text-secondary)' }}
-                        >
-                          {p.sku}
-                          {p.model ? ` · ${p.model}` : ''} · {p.category}
-                        </span>
-                      </span>
-                      <span className="web-cell-mono" style={{ fontWeight: 700 }}>
-                        {totalQty.toLocaleString()}
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                      {stores.slice(0, 3).map((s) => {
-                        const qty = p.q[s.id] ?? 0;
-                        const isTracked = Object.prototype.hasOwnProperty.call(p.q, s.id);
-                        if (!isTracked) return null;
-                        const qtyStatus = productLevelStatus(p.q, p.low_stock_threshold, s.id);
-                        const color =
-                          qtyStatus === 'out_of_stock'
-                            ? 'var(--it-red)'
-                            : qtyStatus === 'low_stock'
-                              ? 'var(--it-amber)'
-                              : 'var(--it-green)';
-                        return (
-                          <span
-                            key={s.id}
-                            style={{
-                              fontSize: 10,
-                              padding: '2px 6px',
-                              background: qty === 0 ? 'var(--it-border)' : color,
-                              color: qty === 0 ? 'var(--it-text-secondary)' : '#fff',
-                              borderRadius: 4,
-                            }}
-                          >
-                            {s.code}: {qty}
-                          </span>
-                        );
-                      })}
-                    </div>
-                    <div className="prod-card__foot">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedProduct(p);
-                        }}
-                        data-testid={`view-product-card-${p.id}`}
-                      >
-                        <Eye size={14} aria-hidden="true" /> View
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+          {hashState.view === 'grid' || isNarrow ? (
+            renderCards(pageProducts)
           ) : (
-            <div
-              style={{
-                border: '1px solid var(--it-border)',
-                borderRadius: 'var(--it-r-lg)',
-                background: 'var(--it-card)',
-                overflow: 'hidden',
-              }}
-            >
-              <table
-                className="dash-table catalog-table"
-                data-testid="catalog-table"
-                style={{ width: '100%' }}
-              >
+            <div className="catalog-table-wrap">
+              <table className="dash-table catalog-table" data-testid="catalog-table">
                 <thead>
                   <tr>
-                    <th onClick={() => handleSort('name')} style={{ cursor: 'pointer' }}>
-                      Product {sortField === 'name' && (sortDir === 'asc' ? '↑' : '↓')}
-                    </th>
-                    <th onClick={() => handleSort('category')} style={{ cursor: 'pointer' }}>
-                      Category {sortField === 'category' && (sortDir === 'asc' ? '↑' : '↓')}
-                    </th>
-                    {!storeScope &&
-                      stores.map((s) => (
+                    {[
+                      { field: 'name', label: 'Product' },
+                      { field: 'category', label: 'Category' },
+                    ].map((h) => (
+                      <th
+                        key={h.field}
+                        onClick={() => handleSort(h.field)}
+                        aria-sort={
+                          sortField === h.field
+                            ? sortDir === 'asc'
+                              ? 'ascending'
+                              : 'descending'
+                            : 'none'
+                        }
+                        className="catalog-th"
+                      >
+                        {h.label}
+                        {sortField === h.field && (sortDir === 'asc' ? ' ↑' : ' ↓')}
+                      </th>
+                    ))}
+                    {(storeScope ? allStores.filter((s) => s.id === storeScope) : allStores).map(
+                      (s) => (
                         <th
                           key={s.id}
                           onClick={() => handleSort(`store_${s.id}`)}
-                          style={{ cursor: 'pointer', minWidth: 80 }}
+                          aria-sort={
+                            sortField === `store_${s.id}`
+                              ? sortDir === 'asc'
+                                ? 'ascending'
+                                : 'descending'
+                              : 'none'
+                          }
+                          className="catalog-th"
                         >
-                          {s.code}{' '}
-                          {sortField === `store_${s.id}` && (sortDir === 'asc' ? '↑' : '↓')}
+                          {s.code}
+                          {sortField === `store_${s.id}` && (sortDir === 'asc' ? ' ↑' : ' ↓')}
                         </th>
-                      ))}
-                    {storeScope && (
-                      <th onClick={() => handleSort('total')} style={{ cursor: 'pointer' }}>
-                        Stock {sortField === 'total' && (sortDir === 'asc' ? '↑' : '↓')}
-                      </th>
+                      ),
                     )}
-                    <th onClick={() => handleSort('status')} style={{ cursor: 'pointer' }}>
-                      Status {sortField === 'status' && (sortDir === 'asc' ? '↑' : '↓')}
+                    <th
+                      onClick={() => handleSort('total')}
+                      aria-sort={
+                        sortField === 'total'
+                          ? sortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                      className="catalog-th"
+                    >
+                      Total
+                      {sortField === 'total' && (sortDir === 'asc' ? ' ↑' : ' ↓')}
+                    </th>
+                    <th
+                      onClick={() => handleSort('status')}
+                      aria-sort={
+                        sortField === 'status'
+                          ? sortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                      className="catalog-th"
+                    >
+                      Status
+                      {sortField === 'status' && (sortDir === 'asc' ? ' ↑' : ' ↓')}
                     </th>
                     <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {paginatedProducts.map((p) => {
+                  {pageProducts.map((p) => {
                     const status = productLevelStatus(p.q, p.low_stock_threshold, storeScope);
                     const totalQty = Object.values(p.q).reduce((sum, qty) => sum + qty, 0);
+                    const colors = statusColors(status);
                     return (
                       <tr
                         key={p.id}
                         data-testid={`catalog-row-${p.id}`}
-                        onClick={() => setSelectedProduct(p)}
-                        onKeyDown={(e) => e.key === 'Enter' && setSelectedProduct(p)}
+                        onClick={(e) => openProduct(p, e.currentTarget)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openProduct(p, e.currentTarget);
+                          }
+                        }}
                         role="button"
                         tabIndex={0}
                         style={{ cursor: 'pointer' }}
                       >
-                        <td>
-                          <span
-                            className="web-cell-product"
-                            style={{ display: 'flex', flexDirection: 'column', gap: 2 }}
-                          >
-                            <span className="web-cell-product__name" style={{ fontWeight: 600 }}>
-                              {p.name}
+                        <td className="catalog-first-col">
+                          <span className="web-cell-product">
+                            <span className="web-cell-product__name">
+                              <Highlight text={p.name} query={query} />
                             </span>
-                            <span
-                              className="web-cell-mono"
-                              style={{ fontSize: 11, color: 'var(--it-text-secondary)' }}
-                            >
-                              {p.sku}
+                            <span className="web-cell-mono catalog-row__sub">
+                              <Highlight text={p.sku} query={query} />
                               {p.model ? ` · ${p.model}` : ''}
                             </span>
                           </span>
                         </td>
                         <td>{p.category}</td>
-                        {!storeScope &&
-                          stores.map((s) => {
-                            const qty = p.q[s.id] ?? 0;
-                            const isTracked = Object.prototype.hasOwnProperty.call(p.q, s.id);
-                            const qtyStatus = productLevelStatus(p.q, p.low_stock_threshold, s.id);
-                            const color =
-                              qtyStatus === 'out_of_stock'
-                                ? 'var(--it-red)'
-                                : qtyStatus === 'low_stock'
-                                  ? 'var(--it-amber)'
-                                  : 'var(--it-green)';
-                            return (
-                              <td
-                                key={s.id}
-                                className="web-cell-mono"
-                                style={{ color: isTracked ? color : 'var(--it-text-tertiary)' }}
-                              >
-                                {isTracked ? qty.toLocaleString() : '—'}
-                              </td>
-                            );
-                          })}
-                        {storeScope && (
-                          <td className="web-cell-mono" style={{ fontWeight: 700 }}>
-                            {totalQty.toLocaleString()}
-                          </td>
-                        )}
+                        {(storeScope
+                          ? allStores.filter((s) => s.id === storeScope)
+                          : allStores
+                        ).map((s) => {
+                          const tracked = storeTracked(p, s.id);
+                          const qty = p.q[s.id] ?? 0;
+                          const cellStatus = productLevelStatus(p.q, p.low_stock_threshold, s.id);
+                          return (
+                            <td
+                              key={s.id}
+                              className="web-cell-mono"
+                              style={{
+                                color: !tracked
+                                  ? 'var(--it-text-disabled)'
+                                  : cellStatus === 'out_of_stock'
+                                    ? 'var(--it-red-text)'
+                                    : cellStatus === 'low_stock'
+                                      ? 'var(--it-amber-text)'
+                                      : undefined,
+                              }}
+                              title={tracked ? `${qty} ${p.unit}` : 'Not stocked here'}
+                            >
+                              {tracked ? qty.toLocaleString() : '–'}
+                            </td>
+                          );
+                        })}
+                        <td className="web-cell-mono" style={{ fontWeight: 700 }}>
+                          {totalQty.toLocaleString()}
+                        </td>
                         <td>
                           <span
-                            style={{
-                              padding: '2px 8px',
-                              borderRadius: 4,
-                              fontSize: 11,
-                              fontWeight: 600,
-                              background:
-                                status === 'in_stock'
-                                  ? 'var(--it-green-surface)'
-                                  : status === 'low_stock'
-                                    ? 'var(--it-amber-surface)'
-                                    : 'var(--it-red-surface)',
-                              color:
-                                status === 'in_stock'
-                                  ? 'var(--it-green-text)'
-                                  : status === 'low_stock'
-                                    ? 'var(--it-amber-text)'
-                                    : 'var(--it-red-text)',
-                            }}
+                            className="catalog-status-pill"
+                            style={{ background: colors.bg, color: colors.color }}
                           >
-                            {status === 'in_stock'
-                              ? 'In stock'
-                              : status === 'low_stock'
-                                ? 'Low'
-                                : 'Out'}
+                            {statusLabel(status)}
                           </span>
                         </td>
                         <td className="catalog-actions">
@@ -1051,7 +947,7 @@ export function ProductsCatalogView({ topSearch }: { topSearch?: string }): Reac
                             size="sm"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setSelectedProduct(p);
+                              openProduct(p, e.currentTarget);
                             }}
                             data-testid={`view-product-${p.id}`}
                           >
@@ -1068,168 +964,160 @@ export function ProductsCatalogView({ topSearch }: { topSearch?: string }): Reac
 
           {/* Pagination */}
           <div className="prod-pagination" data-testid="prod-pagination">
-            <span className="prod-pagination__info" data-testid="pagination-info">
-              Showing {sortedProducts.length === 0 ? 0 : startIdx + 1}–{endIdx} of{' '}
-              {sortedProducts.length} products
-            </span>
-            <div className="prod-pagination__pages">
-              <button
-                className="prod-page-btn"
-                disabled={safePage <= 1}
-                onClick={() => updateHashState({ page: safePage - 1 })}
-                data-testid="page-prev"
-                type="button"
-              >
-                ‹
-              </button>
-              {Array.from({ length: Math.min(totalPages, 7) }, (_, i) => i + 1).map((n) => (
-                <button
-                  key={n}
-                  className={`prod-page-btn ${n === safePage ? 'active' : ''}`}
-                  onClick={() => updateHashState({ page: n })}
-                  data-testid={`page-${n}`}
-                  type="button"
+            <div className="prod-pagination__info" data-testid="pagination-info">
+              <label className="prod-page-size">
+                Show
+                <select
+                  value={String(hashState.size)}
+                  onChange={(e) =>
+                    updateHashState({
+                      size:
+                        e.target.value === 'all'
+                          ? 'all'
+                          : (Number(e.target.value) as 25 | 50 | 100),
+                      page: 1,
+                    })
+                  }
+                  aria-label="Page size"
+                  data-testid="page-size-select"
                 >
-                  {n}
-                </button>
-              ))}
-              {totalPages > 7 && (
-                <span style={{ padding: '0 4px', color: 'var(--it-text-secondary)' }}>…</span>
-              )}
-              {totalPages > 7 && (
-                <button
-                  className={`prod-page-btn ${totalPages === safePage ? 'active' : ''}`}
-                  onClick={() => updateHashState({ page: totalPages })}
-                  data-testid={`page-${totalPages}`}
-                  type="button"
-                >
-                  {totalPages}
-                </button>
-              )}
-              <button
-                className="prod-page-btn"
-                disabled={safePage >= totalPages}
-                onClick={() => updateHashState({ page: safePage + 1 })}
-                data-testid="page-next"
-                type="button"
-              >
-                ›
-              </button>
+                  {PAGE_SIZE_OPTIONS.map((s) => (
+                    <option key={String(s)} value={String(s)}>
+                      {s === 'all' ? 'All' : s}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
+            {hashState.size === 'all' && pageEnd < sortedProducts.length && (
+              <Button variant="ghost" onClick={() => setVisibleAll((n) => n + 200)}>
+                Show more ({sortedProducts.length - pageEnd} remaining)
+              </Button>
+            )}
+            {hashState.size !== 'all' && (
+              <div className="prod-pagination__pages">
+                <button
+                  className="prod-page-btn"
+                  disabled={safePage <= 1}
+                  onClick={() => updateHashState({ page: safePage - 1 })}
+                  data-testid="page-prev"
+                  type="button"
+                >
+                  ‹
+                </button>
+                {Array.from({ length: Math.min(totalPages, 7) }, (_, i) => i + 1).map((n) => (
+                  <button
+                    key={n}
+                    className={`prod-page-btn ${n === safePage ? 'active' : ''}`}
+                    onClick={() => updateHashState({ page: n })}
+                    data-testid={`page-${n}`}
+                    type="button"
+                  >
+                    {n}
+                  </button>
+                ))}
+                {totalPages > 7 && (
+                  <>
+                    <span className="prod-pagination__ellipsis">…</span>
+                    <button
+                      className={`prod-page-btn ${totalPages === safePage ? 'active' : ''}`}
+                      onClick={() => updateHashState({ page: totalPages })}
+                      data-testid={`page-${totalPages}`}
+                      type="button"
+                    >
+                      {totalPages}
+                    </button>
+                  </>
+                )}
+                <button
+                  className="prod-page-btn"
+                  disabled={safePage >= totalPages}
+                  onClick={() => updateHashState({ page: safePage + 1 })}
+                  data-testid="page-next"
+                  type="button"
+                >
+                  ›
+                </button>
+              </div>
+            )}
           </div>
         </>
       )}
 
-      {/* Drawer for product details */}
+      {/* Product detail drawer / bottom sheet */}
       {selectedProduct && (
-        <div
-          style={{
-            position: 'fixed',
-            top: 0,
-            right: 0,
-            bottom: 0,
-            width: isNarrow ? '100%' : 500,
-            background: 'var(--it-card)',
-            borderLeft: '1px solid var(--it-border)',
-            zIndex: 1000,
-            display: 'flex',
-            flexDirection: 'column',
-          }}
-          data-testid="product-drawer"
-        >
+        <div className="prod-drawer-backdrop" onClick={closeProduct}>
           <div
-            style={{
-              padding: 16,
-              borderBottom: '1px solid var(--it-border)',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
+            className={`prod-drawer ${isNarrow ? 'prod-drawer--sheet' : ''}`}
+            role="dialog"
+            aria-modal="true"
+            aria-label={selectedProduct.name}
+            data-testid="product-drawer"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') closeProduct();
             }}
           >
-            <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>{selectedProduct.name}</h3>
-            <button
-              onClick={() => setSelectedProduct(null)}
-              aria-label="Close"
-              style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 8 }}
-            >
-              <X size={20} />
-            </button>
-          </div>
-          <div style={{ flex: 1, overflow: 'auto', padding: 16 }}>
-            <InventoryPanel
-              productId={selectedProduct.id}
-              productName={selectedProduct.name}
-              onBack={() => setSelectedProduct(null)}
-            />
+            <div className="prod-drawer__header">
+              <h3>{selectedProduct.name}</h3>
+              <button
+                className="prod-drawer__close"
+                onClick={closeProduct}
+                aria-label="Close dialog"
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <div className="prod-drawer__body">
+              <InventoryPanel
+                productId={selectedProduct.id}
+                productName={selectedProduct.name}
+                onBack={closeProduct}
+              />
+            </div>
           </div>
         </div>
       )}
 
-      {/* Filters sheet for narrow screens */}
-      {filtersOpen && (
-        <div
-          style={{
-            position: 'fixed',
-            bottom: 0,
-            left: 0,
-            right: 0,
-            background: 'var(--it-card)',
-            borderTop: '1px solid var(--it-border)',
-            padding: 16,
-            zIndex: 1000,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 12,
-          }}
-          data-testid="filters-sheet"
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>Filters</h3>
-            <button
-              onClick={() => setFiltersOpen(false)}
-              aria-label="Close"
-              style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 8 }}
-            >
-              <X size={20} />
-            </button>
-          </div>
-          <select
-            className="prod-select"
-            value={hashState.cat}
-            onChange={(e) => updateHashState({ cat: e.target.value, page: 1 })}
-            style={{ width: '100%' }}
-          >
-            {categoryOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label} ({opt.count})
-              </option>
-            ))}
-          </select>
-          <select
-            className="prod-select"
-            value={hashState.brand}
-            onChange={(e) => updateHashState({ brand: e.target.value, page: 1 })}
-            style={{ width: '100%' }}
-          >
-            {brandOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label} ({opt.count})
-              </option>
-            ))}
-          </select>
-          <select
-            className="prod-select"
-            value={hashState.store}
-            onChange={(e) => updateHashState({ store: e.target.value, page: 1 })}
-            style={{ width: '100%' }}
-          >
-            {storeOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label} ({opt.count})
-              </option>
-            ))}
-          </select>
-          <div style={{ display: 'flex', gap: 8 }}>
+      {/* Narrow-screen filters sheet */}
+      <Modal isOpen={filtersOpen} onClose={() => setFiltersOpen(false)} title="Filters" size="sm">
+        <div className="prod-filter-sheet">
+          {[
+            {
+              label: 'Category',
+              value: hashState.cat,
+              options: categoryOptions,
+              onChange: (v: string) => updateHashState({ cat: v, page: 1 }),
+            },
+            {
+              label: 'Brand',
+              value: hashState.brand,
+              options: brandOptions,
+              onChange: (v: string) => updateHashState({ brand: v, page: 1 }),
+            },
+            {
+              label: 'Store',
+              value: hashState.store,
+              options: storeOptions,
+              onChange: (v: string) => updateHashState({ store: v, page: 1 }),
+            },
+          ].map((f) => (
+            <label key={f.label} className="prod-filter-sheet__field">
+              <span>{f.label}</span>
+              <select
+                className="prod-select"
+                value={f.value}
+                onChange={(e) => f.onChange(e.target.value)}
+              >
+                {f.options.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label} ({opt.count})
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
+          <div className="prod-filter-sheet__actions">
             <Button onClick={handleClearFilters} style={{ flex: 1 }}>
               Clear all
             </Button>
@@ -1238,7 +1126,7 @@ export function ProductsCatalogView({ topSearch }: { topSearch?: string }): Reac
             </Button>
           </div>
         </div>
-      )}
+      </Modal>
     </div>
   );
 }
