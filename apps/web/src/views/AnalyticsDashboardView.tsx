@@ -10,7 +10,7 @@
  *  - Recent Activity uses rich circular badges per spec Image 2 standard
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Activity,
   ArrowDown,
@@ -111,28 +111,6 @@ export function AnalyticsDashboardView({
   });
   const [activeStoreId, setActiveStoreId] = useState<string | null>(null);
   const [activeTile, setActiveTile] = useState<KpiKey | null>(null);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const [containerWidth, setContainerWidth] = useState(0);
-
-  useEffect(() => {
-    const el = rootRef.current;
-    if (!el) return;
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) setContainerWidth(entry.contentRect.width);
-    });
-    observer.observe(el);
-    setContainerWidth(el.getBoundingClientRect().width);
-    return (): void => observer.disconnect();
-  }, []);
-
-  // Tiles: 6 across from ~1100px of CONTENT width, then balanced 3x2 / 2x3 / 1.
-  const tileColumns = useMemo(() => {
-    const w = containerWidth;
-    if (w >= 1100) return 6;
-    if (w >= 780) return 3;
-    if (w >= 520) return 2;
-    return 1;
-  }, [containerWidth]);
 
   const dateRangeParams = useMemo(() => computeDateRange(dateRange.days), [dateRange.days]);
 
@@ -369,7 +347,7 @@ export function AnalyticsDashboardView({
   }
 
   return (
-    <div className="web-analytics-view" data-testid="analytics-dashboard" ref={rootRef}>
+    <div className="web-analytics-view" data-testid="analytics-dashboard">
       {/* Greeting header */}
       <div className="dash-greeting">
         <div>
@@ -440,11 +418,7 @@ export function AnalyticsDashboardView({
       )}
 
       {/* KPI Tiles — exactly 5 per spec (artifact: label → value → delta) */}
-      <div
-        className="web-dashboard-tiles dash-tiles"
-        data-testid="analytics-tiles"
-        style={{ gridTemplateColumns: `repeat(${tileColumns}, minmax(0, 1fr))` }}
-      >
+      <div className="web-dashboard-tiles dash-tiles" data-testid="analytics-tiles">
         <DashboardTile
           title="Total Products"
           numericValue={m.total_products}
