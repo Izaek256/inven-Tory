@@ -2,39 +2,42 @@
  * Thin API client for the invenTory central API.
  *
  * All requests include the Bearer token stored in memory (optionally
- * set via httpOnly cookie from the server).
- * Unauthorized responses (401) clear the token and reload so the login
- * screen is shown — simple SPA auth without a router dependency.
+ * persisted in IndexedDB via idb-keyval so it survives a page reload).
  *
- * Features: request timeout (default 30s), in-flight request deduplication,
- * response caching with TTL, and response compression detection.
+ * On 401: clears the token, clears the React Query cache, and signals app
+ * state to show the login screen — no page reload, no data loss.
+ *
+ * Features:
+ * - Request timeout (default 30 s) with AbortController
+ * - In-flight GET deduplication (never deduplicates POST/PUT/PATCH/DELETE)
+ * - Response caching for GET requests only (TTL from VITE_API_CACHE_TTL_MS)
+ * - POST/PUT/PATCH/DELETE responses are NEVER cached
  */
 
 function _getBaseUrl(): string {
   const envBaseUrl = import.meta.env.VITE_API_BASE_URL;
-
-  if (envBaseUrl) {
-    return envBaseUrl;
-  }
-
-  if (import.meta.env.DEV) {
-    return 'http://localhost:8000/api/v1';
-  }
-
+  if (envBaseUrl) return envBaseUrl;
+  if (import.meta.env.DEV) return 'http://localhost:8000/api/v1';
   throw new Error('VITE_API_BASE_URL is not configured. Set it in your .env file.');
 }
 
 const BASE_URL = _getBaseUrl().replace(/\/$/, '');
 
-import { get, set, del } from 'idb-keyval';
+import { del, get, set } from 'idb-keyval';
+import { clearProductIndex } from '../utils/productIndexStorage';
 
 let _token: string | null = null;
 
+/** Callback set by App to handle 401 without a page reload. */
+let _on401: (() => void) | null = null;
+
+export function set401Handler(handler: () => void): void {
+  _on401 = handler;
+}
+
 export async function initToken(): Promise<string | null> {
   const token = await get('auth_token');
-  if (typeof token === 'string') {
-    _token = token;
-  }
+  if (typeof token === 'string') _token = token;
   return _token;
 }
 
@@ -48,30 +51,32 @@ export function setToken(token: string): void {
 }
 
 export function clearToken(): void {
+  const previous = _token;
   _token = null;
   void del('auth_token');
+  // Scope the persisted search index to the user and drop it on sign-out.
+  clearProductIndex(previous);
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
-const inFlightRequests = new Map<string, Promise<unknown>>();
+
+/** In-flight GET deduplication map. POST/PUT/PATCH/DELETE are never added here. */
+const inFlightGets = new Map<string, Promise<unknown>>();
+
+/** GET-only response cache. */
 const cacheMap = new Map<string, { data: unknown; expiresAt: number }>();
 
-function getCacheKey(path: string, init: RequestInit): string {
-  const method = init.method ?? 'GET';
-  const body = init.body ? JSON.parse(init.body as string) : undefined;
-  return `${method}:${path}${body ? `:${JSON.stringify(body)}` : ''}`;
-}
-
 function getCacheTTL(): number {
-  return Number(import.meta.env.VITE_API_CACHE_TTL_MS ?? 30_000);
+  return Number(import.meta.env.VITE_API_CACHE_TTL_MS ?? 10_000); // 10 s default (down from 30)
 }
 
 export function clearCache(): void {
   cacheMap.clear();
+  inFlightGets.clear();
 }
 
 export function clearInFlight(): void {
-  inFlightRequests.clear();
+  inFlightGets.clear();
 }
 
 async function request<T>(
@@ -79,6 +84,9 @@ async function request<T>(
   init: RequestInit = {},
   timeoutMs = DEFAULT_TIMEOUT_MS,
 ): Promise<T> {
+  const method = (init.method ?? 'GET').toUpperCase();
+  const isGet = method === 'GET';
+
   const token = getToken();
   const headers: HeadersInit = {
     'Content-Type': 'application/json',
@@ -90,38 +98,43 @@ async function request<T>(
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   const signal = init.signal ? combineSignals(init.signal, controller.signal) : controller.signal;
 
-  const cacheKey = getCacheKey(path, init);
-  const now = Date.now();
-  const cached = cacheMap.get(cacheKey);
-  if (cached && cached.expiresAt > now) {
-    return cached.data as T;
+  // GET-only: check cache and deduplicate in-flight
+  if (isGet) {
+    const now = Date.now();
+    const cached = cacheMap.get(path);
+    if (cached && cached.expiresAt > now) {
+      clearTimeout(timeoutId);
+      return cached.data as T;
+    }
+    const existing = inFlightGets.get(path);
+    if (existing) {
+      clearTimeout(timeoutId);
+      return existing as Promise<T>;
+    }
   }
 
-  const inflightKey = cacheKey;
-  const existingInFlight = inFlightRequests.get(inflightKey);
-  if (existingInFlight) {
-    return existingInFlight as Promise<T>;
-  }
-
-  const promise = (async (): Promise<T> => {
+  const run = (async (): Promise<T> => {
     let resp: Response;
     try {
       resp = await fetch(`${BASE_URL}${path}`, { ...init, headers, signal });
     } catch (err) {
-      inFlightRequests.delete(inflightKey);
+      if (isGet) inFlightGets.delete(path);
       throw err;
     } finally {
       clearTimeout(timeoutId);
     }
 
-    const encoding = resp.headers.get('Content-Encoding');
-    if (encoding) {
-      // Response was compressed; body decompression is handled by fetch automatically
-    }
+    if (isGet) inFlightGets.delete(path);
 
     if (resp.status === 401) {
       clearToken();
-      window.location.reload();
+      // Notify App to show the login screen (no reload, no data loss)
+      if (_on401) {
+        _on401();
+      } else {
+        // Fallback: only reload if no handler is registered yet
+        window.location.reload();
+      }
       throw new Error('Session expired — please log in again.');
     }
 
@@ -131,29 +144,29 @@ async function request<T>(
         const body = (await resp.json()) as { detail?: string };
         if (body.detail) detail = body.detail;
       } catch {
-        // ignore parse errors
+        // ignore
       }
-      inFlightRequests.delete(inflightKey);
       throw new Error(detail);
     }
 
     const data = (await resp.json()) as T;
-    const ttl = getCacheTTL();
-    cacheMap.set(cacheKey, { data, expiresAt: now + ttl });
-    inFlightRequests.delete(inflightKey);
+
+    // Cache GET responses only
+    if (isGet) {
+      cacheMap.set(path, { data, expiresAt: Date.now() + getCacheTTL() });
+    }
+
     return data;
   })();
 
-  inFlightRequests.set(inflightKey, promise);
-  return promise;
+  if (isGet) inFlightGets.set(path, run);
+  return run;
 }
 
 function combineSignals(...signals: (AbortSignal | null)[]): AbortSignal {
   const controller = new AbortController();
   for (const sig of signals) {
-    if (sig) {
-      sig.addEventListener('abort', () => controller.abort());
-    }
+    if (sig) sig.addEventListener('abort', () => controller.abort());
   }
   return controller.signal;
 }
@@ -162,9 +175,15 @@ export const api = {
   get: <T>(path: string, timeoutMs?: number): Promise<T> => request<T>(path, {}, timeoutMs),
   post: <T>(path: string, body: unknown, timeoutMs?: number): Promise<T> =>
     request<T>(path, { method: 'POST', body: JSON.stringify(body) }, timeoutMs),
+  put: <T>(path: string, body: unknown, timeoutMs?: number): Promise<T> =>
+    request<T>(path, { method: 'PUT', body: JSON.stringify(body) }, timeoutMs),
+  patch: <T>(path: string, body: unknown, timeoutMs?: number): Promise<T> =>
+    request<T>(path, { method: 'PATCH', body: JSON.stringify(body) }, timeoutMs),
+  delete: <T>(path: string, timeoutMs?: number): Promise<T> =>
+    request<T>(path, { method: 'DELETE' }, timeoutMs),
   request,
 };
 
 export function abortAll(): void {
-  inFlightRequests.clear();
+  inFlightGets.clear();
 }

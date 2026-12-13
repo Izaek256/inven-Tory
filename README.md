@@ -1031,6 +1031,8 @@ docker compose down -v
 python infra/seed/genesis_single_user.py --run-migrations
 ```
 
+> For a public VPS with HTTPS, production API image, backups and Vercel web deployment, follow [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+
 ### Build a Production API Image Standalone
 
 ```bash

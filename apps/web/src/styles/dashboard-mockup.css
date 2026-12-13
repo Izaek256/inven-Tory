@@ -783,6 +783,34 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--it-blue-surface);
+  color: var(--it-blue-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid var(--it-blue);
+}
+.filter-chip:hover {
+  background: var(--it-blue);
+  color: #fff;
+}
+.flash-changed {
+  animation: flashHighlight 1s ease-out;
+}
+@keyframes flashHighlight {
+  0% {
+    background-color: var(--it-amber-surface);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
 .web-bottom-nav--mockup {
   background: var(--it-surface) !important;
   border-top: 1px solid var(--it-border) !important;
@@ -828,4 +856,65 @@
 .it-donut-legend {
   flex: 1 1 42% !important;
   min-width: 0;
+}
+
+/* ── Live status chip ───────────────────────────────────────────────────── */
+.header-live-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-family: var(--it-font-mono);
+  padding: 2px 8px;
+  border-radius: 10px;
+  border: 1px solid;
+  white-space: nowrap;
+  transition:
+    color 0.2s,
+    border-color 0.2s;
+}
+.header-live-chip--live {
+  color: var(--it-green-text, #16a34a);
+  border-color: var(--it-green, #22c55e);
+  background: rgba(34, 197, 94, 0.08);
+}
+.header-live-chip--reconnecting {
+  color: var(--it-orange, #f97316);
+  border-color: var(--it-orange, #f97316);
+  background: rgba(249, 115, 22, 0.08);
+}
+.header-live-chip--offline {
+  color: var(--it-text-secondary);
+  border-color: var(--it-border);
+  background: var(--it-surface);
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+/* ── Tile flash (changed values) ────────────────────────────────────────── */
+@keyframes tile-flash {
+  0%,
+  100% {
+    background: transparent;
+  }
+  30% {
+    background: rgba(234, 179, 8, 0.15);
+  }
+}
+.tile-flash {
+  animation: tile-flash 0.6s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tile-flash {
+    animation: none;
+  }
+  .spin {
+    animation: none;
+  }
 }

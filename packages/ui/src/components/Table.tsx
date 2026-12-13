@@ -9,11 +9,17 @@ interface DataTableRowProps<T> {
   row: T;
   columns: ColumnDef<T>[];
   rowClassName?: string;
+  rowKeyValue?: string;
 }
 
-function DataTableRow<T>({ row, columns, rowClassName }: DataTableRowProps<T>): React.ReactElement {
+function DataTableRow<T>({
+  row,
+  columns,
+  rowClassName,
+  rowKeyValue,
+}: DataTableRowProps<T>): React.ReactElement {
   return (
-    <tr className={['it-tr', rowClassName].filter(Boolean).join(' ')}>
+    <tr className={['it-tr', rowClassName].filter(Boolean).join(' ')} data-row-key={rowKeyValue}>
       {columns.map((col) => (
         <td
           key={col.key}
@@ -58,6 +64,8 @@ export interface DataTableProps<T> {
   emptySlot?: React.ReactNode;
   /** Optional per-row class (used for e.g. optimistic-update flash effects). */
   rowClassName?: (row: T) => string | undefined;
+  /** Optional selected row key — used for keyboard navigation highlight. */
+  selectedKey?: string | null;
   'data-testid'?: string;
 }
 
@@ -67,6 +75,7 @@ export function DataTable<T>({
   rowKey,
   emptySlot,
   rowClassName,
+  selectedKey,
   'data-testid': testId,
 }: DataTableProps<T>): React.ReactElement {
   const [sortKey, setSortKey] = useState<string | null>(null);
@@ -166,7 +175,13 @@ export function DataTable<T>({
                   key={rowKey(row)}
                   row={row}
                   columns={columns}
-                  rowClassName={rowClassName?.(row) ?? ''}
+                  rowKeyValue={rowKey(row)}
+                  rowClassName={[
+                    rowClassName?.(row) ?? '',
+                    selectedKey && rowKey(row) === selectedKey ? 'it-tr--selected' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
                 />
               ))
             )}

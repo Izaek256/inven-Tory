@@ -1,0 +1,26 @@
+{
+  email {$ACME_EMAIL}
+}
+
+{$API_DOMAIN} {
+  encode gzip
+
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "DENY"
+    Referrer-Policy "strict-origin-when-cross-origin"
+    -Server
+  }
+
+  # Disable response buffering for the SSE event stream so events reach
+  # the browser immediately without waiting for Caddy's buffer to fill.
+  @sse path /api/v1/events/stream
+  handle @sse {
+    reverse_proxy api:8000 {
+      flush_interval -1
+    }
+  }
+
+  reverse_proxy api:8000
+}

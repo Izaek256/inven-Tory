@@ -29,6 +29,9 @@ jobs:
       - name: Check version consistency
         run: node scripts/check_versions.js
 
+      - name: Check env examples
+        run: node scripts/check_env_examples.js
+
   lint-python:
     name: Lint Python (ruff + black)
     runs-on: ubuntu-latest

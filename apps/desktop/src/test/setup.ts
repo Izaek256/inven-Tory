@@ -699,6 +699,12 @@ vi.mock('@tauri-apps/api/core', () => {
       case 'get_pending_outbox_count':
         return Promise.resolve(0);
 
+      case 'get_app_setting':
+        return Promise.resolve(null);
+
+      case 'set_app_setting':
+        return Promise.resolve(undefined);
+
       case 'get_pending_outbox_events':
         return Promise.resolve<OutboxEventRow[]>([]);
 

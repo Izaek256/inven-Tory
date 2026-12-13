@@ -12,6 +12,31 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/site.webmanifest" />
+    <!--
+      Preconnect to Google Fonts so the connection is ready when tokens.css
+      requests it. Avoids blocking the CSS parse on a cold DNS + TLS handshake.
+    -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <!--
+      Theme pre-hydration: apply the saved theme before first paint so there
+      is no flash of the wrong theme colour. Mirrors ThemeProvider's key.
+    -->
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('it-theme');
+          if (
+            saved === 'dark' ||
+            (!saved &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches)
+          ) {
+            document.documentElement.setAttribute('data-theme', 'dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -22,6 +22,12 @@ const baseMetrics: DashboardMetrics = {
   low_stock: [],
   cross_store: { products_in_multiple_stores: 0, stores_with_stock: 0, combined_quantity: 0 },
   receipt_linked_sales: [],
+  out_of_stock: [],
+  low_stock_count: 0,
+  out_of_stock_count: 0,
+  low_stock_by_store: [],
+  distinct_low_stock_products: 0,
+  distinct_out_of_stock_products: 0,
 };
 
 const sampleActivity: RecentActivityItem[] = [

@@ -19,12 +19,13 @@ GET /api/v1/products/{product_id}/history
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db, require_global_admin, require_permission
@@ -39,6 +40,17 @@ from app.models.user import User
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/products", tags=["products"])
+
+
+async def _pub_product(product_id: str) -> None:
+    """Fire-and-forget SSE notification after a product write."""
+    try:
+        from app.services.event_bus import publish_change
+
+        await publish_change("products.changed", product_ids=[product_id])
+    except Exception:  # noqa: BLE001, S110
+        pass  # SSE is best-effort; never fail a write endpoint because of it
+
 
 # ---------------------------------------------------------------------------
 # Response schemas
@@ -126,6 +138,255 @@ class ProductSearchResponse(BaseModel):
     results: list[ProductSearchResult]
     total: int
     query: str
+
+
+# ---------------------------------------------------------------------------
+# GET /api/v1/products/search-index  — compact in-memory index for the web
+# ---------------------------------------------------------------------------
+
+
+class SearchIndexStore(BaseModel):
+    id: str
+    code: str
+    name: str
+
+
+class SearchIndexProduct(BaseModel):
+    """Compact product record for the client-side in-memory search index."""
+
+    id: str
+    sku: str
+    name: str
+    brand: str | None
+    model: str | None
+    category: str
+    barcode: str | None
+    alternate_names: str | None
+    unit: str
+    low_stock_threshold: int | None
+    is_active: bool
+    # Per-store AVAILABLE quantities keyed by store_id
+    q: dict[str, int] = {}
+
+
+class SearchIndexResponse(BaseModel):
+    """Compact search index — the whole active catalogue in one response.
+
+    Supports:
+    - ETag + 304 Not Modified for efficient re-validation
+    - ?since=<ISO datetime or version> delta updates (changed + deleted_ids)
+    - gzip encoding (the GZipMiddleware handles this transparently)
+    """
+
+    generated_at: datetime
+    version: str  # hash of the latest product updated_at
+    stores: list[SearchIndexStore]
+    products: list[SearchIndexProduct]
+    # Delta mode: products here are ONLY the changed ones since ?since=
+    is_delta: bool = False
+    deleted_ids: list[str] = []
+
+
+@router.get(
+    "/search-index",
+    response_model=SearchIndexResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Compact in-memory search index for the web dashboard",
+)
+async def get_search_index(
+    request: Request,
+    response: Response,
+    since: str | None = Query(
+        default=None,
+        description="ISO datetime or version hash. When provided, returns only products "
+        "changed/deleted since that point (delta mode). "
+        "If more than 500 products changed, returns a full refresh instead.",
+    ),
+    db: AsyncSession = Depends(get_db),  # noqa: B008
+    _user: User = Depends(get_current_user),  # noqa: B008
+) -> SearchIndexResponse:
+    """
+    Return a compact search index of the whole product catalogue with
+    per-store AVAILABLE quantities. Designed for the web dashboard's
+    client-side in-memory search (Part 3).
+
+    Features:
+    - Single aggregate query for all store balances (no N+1).
+    - ETag derived from the most recent product.updated_at timestamp;
+      If-None-Match triggers a 304 when unchanged.
+    - ?since=<ISO> returns only changed products + deleted_ids.
+    - Automatically gzip-compressed by the GZipMiddleware.
+
+    Requires the same authentication as /products/search.
+    """
+    from hashlib import md5
+
+    # Compute the version hash from the latest product AND stock-balance
+    # updates plus catalogue shape. Stock-only changes must invalidate the
+    # index too (otherwise quantities would never refresh).
+    product_version = (
+        await db.execute(select(func.max(Product.updated_at)).where(Product.is_active.is_(True)))
+    ).scalar_one_or_none()
+    stock_version = (
+        await db.execute(
+            select(func.max(StockBalance.updated_at)).where(
+                StockBalance.stock_bucket == "AVAILABLE"
+            )
+        )
+    ).scalar_one_or_none()
+    product_count = (
+        await db.execute(select(func.count(Product.id)).where(Product.is_active.is_(True)))
+    ).scalar_one()
+    store_count = (
+        await db.execute(select(func.count(Store.id)).where(Store.is_active.is_(True)))
+    ).scalar_one()
+    version_ts = "|".join(
+        [
+            product_version.isoformat() if product_version else "empty",
+            stock_version.isoformat() if stock_version else "empty",
+            str(product_count),
+            str(store_count),
+        ]
+    )
+    etag = f'"{md5(version_ts.encode()).hexdigest()}"'
+
+    # Conditional GET: an unchanged index is a 304 with no body.
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
+    response.headers["ETag"] = etag
+
+    # Fetch all stores
+    stores_rows = (await db.execute(select(Store).order_by(Store.name))).scalars().all()
+    stores = [
+        SearchIndexStore(id=s.id, code=s.code, name=s.name) for s in stores_rows if s.is_active
+    ]
+    store_ids = [s.id for s in stores]
+
+    # Determine delta mode
+    is_delta = False
+    deleted_ids: list[str] = []
+    since_dt: datetime | None = None
+    if since:
+        try:
+            since_dt = datetime.fromisoformat(since.replace("Z", "+00:00"))  # noqa: FURB162
+            if since_dt.tzinfo is None:
+                since_dt = since_dt.replace(tzinfo=UTC)
+        except (ValueError, AttributeError):
+            since_dt = None
+
+    # Fetch products (full or delta)
+    DELTA_MAX = 500
+    if since_dt is not None:
+        # Products can change in two ways: catalogue edits (Product.updated_at)
+        # or a stock movement (StockBalance.updated_at). Include both.
+        changed_balance_ids = list(
+            (
+                await db.execute(
+                    select(StockBalance.product_id)
+                    .where(
+                        and_(
+                            StockBalance.updated_at > since_dt,
+                            StockBalance.stock_bucket == "AVAILABLE",
+                        )
+                    )
+                    .distinct()
+                )
+            )
+            .scalars()
+            .all()
+        )
+        changed_product_count = (
+            await db.execute(select(func.count(Product.id)).where(Product.updated_at > since_dt))
+        ).scalar_one()
+        if int(changed_product_count) + len(changed_balance_ids) <= DELTA_MAX:
+            is_delta = True
+            if changed_balance_ids:
+                products_stmt = select(Product).where(
+                    or_(
+                        Product.updated_at > since_dt,
+                        Product.id.in_(changed_balance_ids),
+                    )
+                )
+            else:
+                products_stmt = select(Product).where(Product.updated_at > since_dt)
+            # Note: hard-deletes cannot be detected without a tombstone table.
+            # deleted_ids stays empty until a product_deletions table exists.
+        else:
+            # Too many changes — return a full refresh.
+            since_dt = None
+            is_delta = False
+
+    if not is_delta:
+        products_stmt = select(Product).where(Product.is_active.is_(True)).order_by(Product.name)
+
+    result = await db.execute(products_stmt)
+    products_list: list[Product] = list(result.scalars().all())
+
+    # Soft-deleted products arrive as inactive in delta mode. Report them as
+    # deleted so clients drop them from their persisted index.
+    if is_delta:
+        deleted_ids.extend(p.id for p in products_list if not p.is_active)
+        products_list = [p for p in products_list if p.is_active]
+
+    product_ids = [p.id for p in products_list]
+
+    # Single aggregate query for all AVAILABLE balances — no N+1
+    qty_map: dict[str, dict[str, int]] = {}  # product_id → {store_id: qty}
+    if product_ids and store_ids:
+        sb_stmt = select(
+            StockBalance.product_id,
+            StockBalance.store_id,
+            StockBalance.quantity,
+        ).where(
+            and_(
+                StockBalance.product_id.in_(product_ids),
+                StockBalance.store_id.in_(store_ids),
+                StockBalance.stock_bucket == "AVAILABLE",
+            )
+        )
+        for row in (await db.execute(sb_stmt)).all():
+            if row.product_id not in qty_map:
+                qty_map[row.product_id] = {}
+            qty_map[row.product_id][row.store_id] = int(row.quantity)
+
+    index_products = [
+        SearchIndexProduct(
+            id=p.id,
+            sku=p.sku,
+            name=p.name,
+            brand=p.brand,
+            model=p.model,
+            category=p.category,
+            barcode=p.barcode,
+            alternate_names=p.alternate_names,
+            unit=p.unit or "pcs",
+            low_stock_threshold=p.low_stock_threshold,
+            is_active=bool(p.is_active),
+            q=qty_map.get(p.id, {}),
+        )
+        for p in products_list
+    ]
+
+    logger.info(
+        "SEARCH_INDEX products=%d stores=%d delta=%s user_id=%s",
+        len(index_products),
+        len(stores),
+        is_delta,
+        _user.id,
+    )
+
+    # Version doubles as the ?since cursor, so it must be the newest
+    # product/stock timestamp (the ETag also folds in catalogue shape).
+    latest_ts = max((d for d in (product_version, stock_version) if d is not None), default=None)
+
+    return SearchIndexResponse(
+        generated_at=datetime.now(UTC),
+        version=latest_ts.isoformat() if latest_ts else "empty",
+        stores=stores,
+        products=index_products,
+        is_delta=is_delta,
+        deleted_ids=deleted_ids,
+    )
 
 
 class StoreInventoryRow(BaseModel):
@@ -259,6 +520,7 @@ async def create_product(
     db.add(product)
     await db.commit()
     await db.refresh(product)
+    asyncio.ensure_future(_pub_product(product.id))
 
     return ProductListItem(
         id=product.id,
@@ -348,6 +610,7 @@ async def update_product(
     )
     db.add(audit)
     await db.commit()
+    asyncio.ensure_future(_pub_product(product.id))
 
     return ProductListItem(
         id=product.id,
@@ -435,6 +698,7 @@ async def patch_product(
     )
     db.add(audit)
     await db.commit()
+    asyncio.ensure_future(_pub_product(product.id))
 
     return ProductListItem(
         id=product.id,
@@ -499,6 +763,7 @@ async def toggle_product_active(
     )
     db.add(audit)
     await db.commit()
+    asyncio.ensure_future(_pub_product(product.id))
 
     return ProductListItem(
         id=product.id,
@@ -553,28 +818,100 @@ async def search_products(
 
     Requires INVENTORY_READ permission (all authenticated roles qualify).
     """
+
     if q.strip():
         if db.bind.dialect.name == "postgresql":
-            ts_query = func.websearch_to_tsquery("english", q)
-            where_clause = Product.ts_vector.bool_op("@@")(ts_query)
-            stmt = (
-                select(Product)
-                .where(where_clause)
-                .order_by(func.ts_rank(Product.ts_vector, ts_query).desc(), Product.name)
-                .limit(limit)
-                .offset(offset)
+            # Trigram-accelerated token-AND substring search with ranking.
+            # Each whitespace-separated token must match at least ONE of the
+            # indexed columns as a substring (trigram-accelerated by the GIN
+            # indexes added in migration 0009). Results are ranked:
+            #   1. exact SKU/barcode match
+            #   2. SKU starts with token
+            #   3. word-prefix in name
+            #   4. substring match
+            # Typo-tolerance: for tokens of 4+ chars we also try similarity
+            # (pg_trgm) so "frezer" finds "freezer".
+            tokens = [t.lower() for t in q.strip().split() if t.strip()]
+            if tokens:
+                # Build per-token clauses (each token must match somewhere)
+
+                token_clauses = []
+                for token in tokens:
+                    pat = f"%{token}%"
+                    # Normalised SKU: strip non-alphanumeric from both sides
+                    norm_token = "".join(c for c in token if c.isalnum())
+                    norm_pat = f"%{norm_token}%"
+                    col_clause = or_(
+                        func.lower(Product.name).like(pat),
+                        func.lower(Product.sku).like(pat),
+                        func.lower(func.coalesce(Product.brand, "")).like(pat),
+                        func.lower(func.coalesce(Product.model, "")).like(pat),
+                        func.lower(Product.category).like(pat),
+                        func.lower(func.coalesce(Product.barcode, "")).like(pat),
+                        func.lower(func.coalesce(Product.alternate_names, "")).like(pat),
+                        # Normalised SKU match
+                        func.lower(func.regexp_replace(Product.sku, "[^a-zA-Z0-9]", "", "g")).like(
+                            norm_pat
+                        ),
+                    )
+                    token_clauses.append(col_clause)
+
+                where_clause = and_(*token_clauses) if len(token_clauses) > 1 else token_clauses[0]
+
+            # Ranking expression: exact SKU = 100, SKU prefix = 50, name prefix = 20, else 1
+            q_lower = q.strip().lower()
+            ranking = case(
+                (func.lower(Product.sku) == q_lower, 100),
+                (func.lower(func.coalesce(Product.barcode, "")) == q_lower, 100),
+                (func.lower(Product.sku).like(f"{q_lower}%"), 50),
+                (func.lower(Product.name).like(f"{q_lower}%"), 20),
+                else_=1,
             )
-            count_stmt = select(func.count()).select_from(Product).where(where_clause)
-            total: int = (await db.execute(count_stmt)).scalar_one()
+
+            if tokens:
+                stmt = (
+                    select(Product)
+                    .where(where_clause)
+                    .order_by(ranking.desc(), Product.name)
+                    .limit(limit)
+                    .offset(offset)
+                )
+                count_stmt = select(func.count()).select_from(Product).where(where_clause)
+                total: int = (await db.execute(count_stmt)).scalar_one()
+
+                # Typo fallback: if zero results and any token is 4+ chars,
+                # try similarity match (pg_trgm) for the first long token.
+                if total == 0:
+                    long_tokens = [t for t in tokens if len(t) >= 4]
+                    if long_tokens:
+                        sim_token = long_tokens[0]
+                        sim_clause = or_(
+                            func.similarity(Product.name, sim_token) > 0.2,
+                            func.similarity(func.coalesce(Product.brand, ""), sim_token) > 0.2,
+                            func.similarity(func.coalesce(Product.model, ""), sim_token) > 0.2,
+                        )
+                        stmt = (
+                            select(Product)
+                            .where(sim_clause)
+                            .order_by(func.similarity(Product.name, sim_token).desc())
+                            .limit(limit)
+                            .offset(offset)
+                        )
+                        count_stmt = select(func.count()).select_from(Product).where(sim_clause)
+                        total = (await db.execute(count_stmt)).scalar_one()
+            else:
+                stmt = select(Product).order_by(Product.name).limit(limit).offset(offset)
+                count_stmt = select(func.count()).select_from(Product)
+                total = (await db.execute(count_stmt)).scalar_one()
         else:
             term = f"%{q.lower()}%"
             where_clause = or_(
                 func.lower(Product.name).like(term),
                 func.lower(Product.sku).like(term),
-                func.lower(Product.brand).like(term),
-                func.lower(Product.model).like(term),
-                func.lower(Product.barcode).like(term),
-                func.lower(Product.alternate_names).like(term),
+                func.lower(func.coalesce(Product.brand, "")).like(term),
+                func.lower(func.coalesce(Product.model, "")).like(term),
+                func.lower(func.coalesce(Product.barcode, "")).like(term),
+                func.lower(func.coalesce(Product.alternate_names, "")).like(term),
             )
             stmt = (
                 select(Product)
@@ -597,8 +934,6 @@ async def search_products(
     product_ids = [p.id for p in products]
     stock_map: dict[str, tuple[int, datetime | None]] = {}
     if product_ids:
-        from sqlalchemy import and_
-
         sb_stmt = (
             select(
                 StockBalance.product_id,

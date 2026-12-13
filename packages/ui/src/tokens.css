@@ -19,17 +19,17 @@
   --ink: #12161b;
   --ink-soft: #1c222a;
   --ink-line: #2a323c;
-  --paper: #eff1ec;
-  --paper-raised: #f7f8f5;
+  --paper: #fbfbf8;
+  --paper-raised: #ffffff;
   --surface: #ffffff;
-  --line: #dce0d9;
-  --line-strong: #c4cac0;
-  --text: #14181c;
-  --text-muted: #62685f;
-  --text-faint: #92978c;
-  --amber: #db8a2a;
+  --line: #8a9183;
+  --line-strong: #5f675a;
+  --text: #05080a;
+  --text-muted: #474e43;
+  --text-faint: #6a7166;
+  --amber: #b35f00;
   --amber-ink: #7a4a0f;
-  --amber-tint: #fbeedb;
+  --amber-tint: #ffdfaa;
   --teal: #1f5b54;
   --teal-tint: #e2eeeb;
   --green: #2e7d4f;
@@ -94,11 +94,18 @@
   --it-dur-fast: 120ms;
   --it-dur-base: 200ms;
 
-  /* Focus rings — reference uses amber outline + teal focus shadow */
+  /* Focus rings — 2px amber outline, 3:1 against the surface */
+  --it-focus-outline: #b35f00;
   --it-focus-ring: 0 0 0 3px var(--teal-tint);
   --it-focus-ring-amber: 0 0 0 3px var(--amber-tint);
   --it-focus-ring-green: 0 0 0 3px var(--green-tint);
   --it-focus-ring-red: 0 0 0 3px var(--red-tint);
+
+  /* Selected / keyboard-highlighted rows */
+  --it-selected-bg: #ffdfaa;
+  --it-selected-bar: #b35f00;
+  --it-selected-fg: #05080a;
+  --it-row-hover: #f2f1ea;
 
   /* Sidebar badge indicator width (reference .tag left bar) */
   --it-status-bar: 2px;
@@ -119,7 +126,7 @@
   --it-text-secondary: var(--text-muted);
   --it-text-disabled: var(--text-faint);
 
-  --it-list-highlight: #f0f4f8;
+  --it-list-highlight: var(--it-selected-bg);
 
   /* Green — positive / Receive */
   --it-green: var(--green);
@@ -198,18 +205,25 @@
    Dark theme — matches reference :root[data-theme="dark"]
    ───────────────────────────────────────────────────────────────────────────── */
 [data-theme='dark'] {
-  --paper: #14171b;
-  --paper-raised: #1a1e23;
-  --surface: #1b1f24;
-  --line: #2b3038;
-  --line-strong: #3a404a;
-  --text: #eceee9;
-  --text-muted: #9aa097;
-  --text-faint: #6b7169;
-  --amber-tint: #3a2a12;
+  --paper: #06080a;
+  --paper-raised: #0e1115;
+  --surface: #12161b;
+  --line: #5c6675;
+  --line-strong: #66727f;
+  --text: #f8f9f5;
+  --text-muted: #aab1a7;
+  --text-faint: #7f877c;
+  --amber: #ffb347;
+  --amber-tint: #5c3e0a;
   --teal-tint: #16302b;
   --green-tint: #16301f;
   --red-tint: #341915;
+
+  --it-focus-outline: #ffb347;
+  --it-selected-bg: #5c3e0a;
+  --it-selected-bar: #ffb347;
+  --it-selected-fg: #f8f9f5;
+  --it-row-hover: #1a2027;
 
   --it-bg: var(--paper);
   --it-surface: var(--paper-raised);
@@ -299,15 +313,16 @@
    ───────────────────────────────────────────────────────────────────────────── */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
-    --paper: #14171b;
-    --paper-raised: #1a1e23;
-    --surface: #1b1f24;
-    --line: #2b3038;
-    --line-strong: #3a404a;
-    --text: #eceee9;
-    --text-muted: #9aa097;
-    --text-faint: #6b7169;
-    --amber-tint: #3a2a12;
+    --paper: #06080a;
+    --paper-raised: #0e1115;
+    --surface: #12161b;
+    --line: #5c6675;
+    --line-strong: #66727f;
+    --text: #f8f9f5;
+    --text-muted: #aab1a7;
+    --text-faint: #7f877c;
+    --amber: #ffb347;
+    --amber-tint: #5c3e0a;
     --teal-tint: #16302b;
     --green-tint: #16301f;
     --red-tint: #341915;
@@ -315,7 +330,12 @@
     --it-bg: var(--paper);
     --it-surface: var(--paper-raised);
     --it-card: var(--surface);
-    --it-list-highlight: #2a3138;
+    --it-list-highlight: var(--it-selected-bg);
+    --it-focus-outline: #ffb347;
+    --it-selected-bg: #5c3e0a;
+    --it-selected-bar: #ffb347;
+    --it-selected-fg: #f8f9f5;
+    --it-row-hover: #1a2027;
     --it-border: var(--line);
     --it-border-strong: var(--line-strong);
     --it-text-primary: var(--text);
@@ -402,7 +422,7 @@ body {
 
 /* Focus visible — reference amber outline */
 :focus-visible {
-  outline: 2px solid var(--amber);
+  outline: 2px solid var(--it-focus-outline);
   outline-offset: 2px;
 }
 

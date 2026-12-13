@@ -59,6 +59,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db
+from app.core.config import settings
 from app.models.inventory_transaction import InventoryTransaction
 from app.models.product import Product
 from app.models.stock_balance import StockBalance
@@ -77,6 +78,29 @@ SALE_MOVEMENT_TYPE = "SALE"
 
 # Stock buckets for status classification
 AVAILABLE_BUCKET = "AVAILABLE"
+
+
+def _effective_threshold(product_threshold: int | None) -> int:
+    """Return the effective low-stock threshold for a product.
+
+    Uses the product's own threshold when set; falls back to the global default.
+    This is the SINGLE low-stock rule shared by all endpoints and the desktop.
+    """
+    if product_threshold is not None and product_threshold > 0:
+        return product_threshold
+    return settings.default_low_stock_threshold
+
+
+def _stock_status(quantity: int, threshold: int) -> str:
+    """Classify a (store, product) pair's stock status.
+
+    Returns 'out_of_stock', 'low_stock', or 'in_stock'.
+    """
+    if quantity <= 0:
+        return "out_of_stock"
+    if quantity < threshold:
+        return "low_stock"
+    return "in_stock"
 
 
 # ---------------------------------------------------------------------------
@@ -119,6 +143,19 @@ class LowStockProduct(BaseModel):
     unit: str
     quantity: int
     threshold: int
+    # Added for per-store breakdown (backward compatible — optional fields)
+    store_id: str | None = None
+    store_code: str | None = None
+    store_name: str | None = None
+    status: str = "low_stock"  # 'low_stock' | 'out_of_stock'
+
+
+class LowStockByStore(BaseModel):
+    store_id: str
+    store_code: str
+    store_name: str
+    low_stock_count: int
+    out_of_stock_count: int
 
 
 class CrossStoreSummary(BaseModel):
@@ -142,6 +179,13 @@ class DashboardMetricsResponse(BaseModel):
     low_stock: list[LowStockProduct]
     cross_store: CrossStoreSummary
     receipt_linked_sales: list[ReceiptSalesDay]
+    # New fields (backward compatible — have defaults)
+    out_of_stock: list[LowStockProduct] = []
+    low_stock_count: int = 0
+    out_of_stock_count: int = 0
+    low_stock_by_store: list[LowStockByStore] = []
+    distinct_low_stock_products: int = 0
+    distinct_out_of_stock_products: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -339,39 +383,114 @@ async def dashboard_metrics(
             )
         )
 
-    # Low-stock alerts: products where AVAILABLE stock < low_stock_threshold.
-    # Scoped to one store: only products actually stocked in that store.
-    low_join = and_(
-        StockBalance.product_id == Product.id,
-        StockBalance.stock_bucket == "AVAILABLE",
-    )
+    # Low-stock and out-of-stock alerts using the UNIFIED rule:
+    #   effective_threshold = product.low_stock_threshold ?? DEFAULT_LOW_STOCK_THRESHOLD
+    #   Per (store, product) pair:
+    #     out_of_stock  if qty <= 0
+    #     low_stock     if 0 < qty < threshold
+    #   "Tracked" means: an AVAILABLE stock_balance row exists for that (store, product).
+    #
+    # This matches the desktop behaviour exactly (Rust search_products uses
+    # `threshold.unwrap_or(5)` for the same classification).
+
     if store_id:
-        low_join = and_(low_join, StockBalance.store_id == store_id)
-    low_stmt = (
-        select(Product, func.coalesce(func.sum(StockBalance.quantity), 0))
-        .outerjoin(StockBalance, low_join)
-        .where(Product.low_stock_threshold.is_not(None))
-        .group_by(Product.id)
-    )
-    if store_id:
-        low_stmt = low_stmt.where(StockBalance.product_id.is_not(None))
-    low_rows = (await db.execute(low_stmt)).all()
-    low_stock: list[LowStockProduct] = []
-    for product, quantity in low_rows:
-        threshold = product.low_stock_threshold or 0
-        quantity = int(quantity or 0)
-        if quantity < threshold:
-            low_stock.append(
-                LowStockProduct(
-                    product_id=product.id,
-                    product_name=product.name,
-                    sku=product.sku,
-                    unit=product.unit or "pcs",
-                    quantity=quantity,
-                    threshold=threshold,
-                )
+        # Scoped: one row per product that is tracked in this store.
+        attn_stmt = (
+            select(
+                Product,
+                StockBalance.quantity,
+                Store.id.label("s_id"),
+                Store.code.label("s_code"),
+                Store.name.label("s_name"),
             )
+            .join(
+                StockBalance,
+                and_(
+                    StockBalance.product_id == Product.id,
+                    StockBalance.stock_bucket == "AVAILABLE",
+                    StockBalance.store_id == store_id,
+                ),
+            )
+            .join(Store, Store.id == StockBalance.store_id)
+            .order_by(StockBalance.quantity)
+        )
+    else:
+        # All stores: one row per (store, product) pair.
+        attn_stmt = (
+            select(
+                Product,
+                StockBalance.quantity,
+                Store.id.label("s_id"),
+                Store.code.label("s_code"),
+                Store.name.label("s_name"),
+            )
+            .join(
+                StockBalance,
+                and_(
+                    StockBalance.product_id == Product.id,
+                    StockBalance.stock_bucket == "AVAILABLE",
+                ),
+            )
+            .join(Store, Store.id == StockBalance.store_id)
+            .order_by(StockBalance.quantity)
+        )
+
+    attn_rows = (await db.execute(attn_stmt)).all()
+
+    low_stock: list[LowStockProduct] = []
+    out_of_stock: list[LowStockProduct] = []
+    # For per-store breakdown
+    store_counts: dict[str, dict[str, int]] = {}  # store_id → {low, out, code, name}
+    seen_low_product_ids: set[str] = set()
+    seen_out_product_ids: set[str] = set()
+
+    for product, quantity, s_id, s_code, s_name in attn_rows:
+        quantity = int(quantity or 0)
+        threshold = _effective_threshold(product.low_stock_threshold)
+        status = _stock_status(quantity, threshold)
+        if status == "in_stock":
+            continue
+
+        item = LowStockProduct(
+            product_id=product.id,
+            product_name=product.name,
+            sku=product.sku,
+            unit=product.unit or "pcs",
+            quantity=quantity,
+            threshold=threshold,
+            store_id=s_id,
+            store_code=s_code,
+            store_name=s_name,
+            status=status,
+        )
+
+        if status == "low_stock":
+            low_stock.append(item)
+            seen_low_product_ids.add(product.id)
+        else:
+            out_of_stock.append(item)
+            seen_out_product_ids.add(product.id)
+
+        if s_id not in store_counts:
+            store_counts[s_id] = {"low": 0, "out": 0, "code": s_code, "name": s_name}
+        if status == "low_stock":
+            store_counts[s_id]["low"] += 1
+        else:
+            store_counts[s_id]["out"] += 1
+
     low_stock.sort(key=lambda r: r.quantity - r.threshold)
+    out_of_stock.sort(key=lambda r: r.quantity - r.threshold)
+
+    low_stock_by_store: list[LowStockByStore] = [
+        LowStockByStore(
+            store_id=s_id,
+            store_code=str(counts["code"]),
+            store_name=str(counts["name"]),
+            low_stock_count=counts["low"],
+            out_of_stock_count=counts["out"],
+        )
+        for s_id, counts in store_counts.items()
+    ]
 
     # Cross-store distribution: products present in more than one store.
     # Single-store scope has no cross-store dimension by definition.
@@ -497,6 +616,12 @@ async def dashboard_metrics(
         low_stock=low_stock,
         cross_store=cross_store,
         receipt_linked_sales=receipt_linked_sales,
+        out_of_stock=out_of_stock,
+        low_stock_count=len(low_stock),
+        out_of_stock_count=len(out_of_stock),
+        low_stock_by_store=low_stock_by_store,
+        distinct_low_stock_products=len(seen_low_product_ids),
+        distinct_out_of_stock_products=len(seen_out_product_ids),
     )
 
 
@@ -733,17 +858,14 @@ async def stock_status_by_category(
     for r in rows:
         cat = r.category or "Uncategorised"
         qty = int(r.total_qty) if r.total_qty is not None else 0
-        threshold = r.low_stock_threshold
+        threshold = r.low_stock_threshold  # noqa: F841
 
         if cat not in cat_map:
             cat_map[cat] = {"in_stock": 0, "low_stock": 0, "out_of_stock": 0}
 
-        if qty == 0:
-            cat_map[cat]["out_of_stock"] += 1
-        elif threshold is not None and qty < threshold:
-            cat_map[cat]["low_stock"] += 1
-        else:
-            cat_map[cat]["in_stock"] += 1
+        eff_threshold = _effective_threshold(r.low_stock_threshold)
+        status = _stock_status(qty, eff_threshold)
+        cat_map[cat][status] += 1
 
     data = [
         StockStatusCategoryRow(

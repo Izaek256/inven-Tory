@@ -39,6 +39,11 @@ fn log_to_file(line: &str) {
 }
 
 fn main() {
+    // ── Wall-clock startup timer ─────────────────────────────────────────
+    // This is the very first thing that runs after the OS loads the binary.
+    // Its output tells us how much time is spent before run() even starts.
+    let t_main_start = std::time::Instant::now();
+
     // ── Panic hook ──────────────────────────────────────────────────────
     // Writes to stderr (captured by CI) AND a well-known log file so the
     // information is available even when stderr is swallowed.
@@ -66,7 +71,15 @@ fn main() {
     }));
 
     // ── Debug startup logging ───────────────────────────────────────────
-    // Activated when INVEN_TORY_DEBUG_STARTUP=1 is set (CI sets this).
+    // Always emit wall-clock timestamps so we can pinpoint the actual delay
+    // regardless of whether INVEN_TORY_DEBUG_STARTUP is set.
+    {
+        let ms = t_main_start.elapsed().as_millis();
+        let line = format!("[STARTUP-TIMING] main() reached after {}ms (panic hook + logging setup)", ms);
+        eprintln!("{}", line);
+        log_to_file(&line);
+    }
+
     if std::env::var("INVEN_TORY_DEBUG_STARTUP").is_ok() {
         let db = inven_tory_desktop_lib::get_db_path();
         let lines = vec![
@@ -84,6 +97,13 @@ fn main() {
             eprintln!("{}", line);
             log_to_file(line);
         }
+    }
+
+    {
+        let ms = t_main_start.elapsed().as_millis();
+        let line = format!("[STARTUP-TIMING] calling run() at {}ms", ms);
+        eprintln!("{}", line);
+        log_to_file(&line);
     }
 
     inven_tory_desktop_lib::run();

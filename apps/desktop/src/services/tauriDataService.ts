@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { isTauriEnvironment } from './tauriStoreService';
+import { getApiBaseUrl } from './appSettings';
 import { invalidateStockBalanceCache } from './tauriTransactionService';
 
 /** Default retention period for local business caches (days). */
@@ -115,11 +116,7 @@ export async function wipeServerData(
   confirmStoreName: string,
   accessToken: string,
 ): Promise<ServerWipeResult> {
-  const apiBaseUrl =
-    typeof import.meta !== 'undefined'
-      ? (import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL
-      : undefined;
-  const baseUrl = (apiBaseUrl ?? 'http://localhost:8000/api/v1').replace(/\/+$/, '');
+  const baseUrl = await getApiBaseUrl();
 
   const response = await fetch(`${baseUrl}/products/admin/wipe-all-data`, {
     method: 'DELETE',
