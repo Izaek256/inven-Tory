@@ -97,32 +97,6 @@
   background: var(--it-surface);
 }
 
-.mobile-nav-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.45);
-  z-index: 90;
-}
-.mobile-nav-drawer {
-  width: min(86vw, 300px);
-  height: 100%;
-  background: var(--it-sidebar-bg, #171a1d);
-  color: var(--it-sidebar-text, #f4f4f2);
-  display: flex;
-  flex-direction: column;
-  padding: 14px;
-  gap: 12px;
-  overflow-y: auto;
-}
-.mobile-nav-drawer__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.mobile-nav-drawer .nav-item {
-  color: inherit;
-}
-
 .store-list-error {
   display: flex;
   align-items: center;

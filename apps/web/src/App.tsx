@@ -26,7 +26,6 @@ import {
   WifiOff,
   RefreshCw,
   Menu,
-  X,
 } from 'lucide-react';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -110,6 +109,7 @@ function TopBar({
   me,
   onLogout,
   onToggleSidebar,
+  showSidebarToggle,
   searchQuery,
   onSearchChange,
   liveStatus,
@@ -120,6 +120,7 @@ function TopBar({
   me: MeData | null;
   onLogout: () => void;
   onToggleSidebar: () => void;
+  showSidebarToggle: boolean;
   searchQuery: string;
   onSearchChange: (value: string) => void;
   liveStatus: 'live' | 'reconnecting' | 'offline';
@@ -165,15 +166,17 @@ function TopBar({
 
   return (
     <header className="app-header app-header--mockup" data-testid="web-header">
-      <button
-        className="header-icon-btn header-sidebar-toggle"
-        onClick={onToggleSidebar}
-        aria-label="Toggle navigation"
-        data-testid="sidebar-toggle"
-        title="Toggle navigation"
-      >
-        <Menu size={17} aria-hidden="true" />
-      </button>
+      {showSidebarToggle && (
+        <button
+          className="header-icon-btn header-sidebar-toggle"
+          onClick={onToggleSidebar}
+          aria-label="Toggle navigation"
+          data-testid="sidebar-toggle"
+          title="Toggle navigation"
+        >
+          <Menu size={17} aria-hidden="true" />
+        </button>
+      )}
 
       <div className="topbar-brand" aria-hidden="true">
         <div className="topbar-brand__mark">
@@ -292,7 +295,6 @@ function AppShell(): React.ReactElement {
   const [isNarrow, setIsNarrow] = useState(
     typeof window !== 'undefined' ? window.innerWidth < BOTTOM_NAV_BREAKPOINT : false,
   );
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState(() => parseProductsHash().q);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -358,7 +360,6 @@ function AppShell(): React.ReactElement {
     const handleResize = (): void => {
       const narrow = window.innerWidth < BOTTOM_NAV_BREAKPOINT;
       setIsNarrow(narrow);
-      if (!narrow) setMobileNavOpen(false);
     };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
@@ -397,7 +398,6 @@ function AppShell(): React.ReactElement {
   }
 
   const handleSelectView = (v: NavView): void => {
-    setMobileNavOpen(false);
     if (v === 'stock-movements' || v === 'recent-activity') {
       setCurrentView('stock-movements');
       return;
@@ -551,29 +551,6 @@ function AppShell(): React.ReactElement {
         </aside>
       )}
 
-      {/* Mobile navigation drawer */}
-      {isNarrow && mobileNavOpen && (
-        <div className="mobile-nav-backdrop" onClick={() => setMobileNavOpen(false)}>
-          <aside
-            className="mobile-nav-drawer"
-            onClick={(e) => e.stopPropagation()}
-            aria-label="Navigation"
-          >
-            <div className="mobile-nav-drawer__head">
-              <strong>invenTory</strong>
-              <button
-                className="header-icon-btn"
-                onClick={() => setMobileNavOpen(false)}
-                aria-label="Close navigation"
-              >
-                <X size={18} />
-              </button>
-            </div>
-            {navList}
-          </aside>
-        </div>
-      )}
-
       <div className="app-main-col">
         <TopBar
           isOnline={isOnline}
@@ -583,7 +560,8 @@ function AppShell(): React.ReactElement {
             qc.clear();
             setIsAuthenticated(false);
           }}
-          onToggleSidebar={() => (isNarrow ? setMobileNavOpen((o) => !o) : setCollapsed((c) => !c))}
+          onToggleSidebar={() => setCollapsed((c) => !c)}
+          showSidebarToggle={!isNarrow}
           searchQuery={searchQuery}
           onSearchChange={handleSearchChange}
           liveStatus={liveStatus}
