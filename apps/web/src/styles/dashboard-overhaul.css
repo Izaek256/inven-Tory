@@ -563,11 +563,26 @@
   color: var(--it-blue);
 }
 .catalog-store-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 10px;
   padding: 2px 6px;
   background: var(--it-surface);
   color: var(--it-text-secondary);
   white-space: nowrap;
+  max-width: 100%;
+  border-left: 3px solid var(--it-border-strong);
+}
+.catalog-store-chip__code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.85;
+}
+.catalog-store-chip__qty {
+  font-family: var(--it-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
 }
 .catalog-status-pill {
   display: inline-block;

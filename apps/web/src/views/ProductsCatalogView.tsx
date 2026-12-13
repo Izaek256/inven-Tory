@@ -66,6 +66,24 @@ function statusColors(status: StockStatus): { bg: string; color: string } {
   return { bg: 'var(--it-red-surface)', color: 'var(--it-red-text)' };
 }
 
+/** Deterministic store accent so pills stay distinguishable as stores grow. */
+const STORE_ACCENTS = [
+  '#0f766e',
+  '#1d4ed8',
+  '#b45309',
+  '#be123c',
+  '#6d28d9',
+  '#047857',
+  '#c2410c',
+  '#0369a1',
+];
+
+function storeAccent(storeId: string): string {
+  let hash = 0;
+  for (let i = 0; i < storeId.length; i++) hash = (hash * 31 + storeId.charCodeAt(i)) | 0;
+  return STORE_ACCENTS[Math.abs(hash) % STORE_ACCENTS.length];
+}
+
 function Highlight({ text, query }: { text: string; query: string }): React.ReactElement {
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return <>{text}</>;
@@ -475,23 +493,35 @@ export function ProductsCatalogView({
 
   const storeChips = (p: SearchIndexProduct): React.ReactNode => {
     const scopeStores = storeScope ? allStores.filter((s) => s.id === storeScope) : allStores;
-    return scopeStores
-      .filter((s) => storeTracked(p, s.id))
-      .map((s) => {
-        const qty = p.q[s.id] ?? 0;
-        const status = productLevelStatus(p.q, p.low_stock_threshold, s.id);
-        const { bg, color } = statusColors(status);
-        return (
-          <span
-            key={s.id}
-            className="catalog-store-chip"
-            style={{ background: qty === 0 ? 'var(--it-surface)' : bg, color }}
-            title={`${qty} ${p.unit} · threshold ${effectiveThreshold(p.low_stock_threshold)}`}
-          >
-            {s.code}: {qty}
-          </span>
-        );
-      });
+    // Show every store, not just the ones with a balance row, so the card
+    // distribution stays complete as stores are added. Untracked = no row yet.
+    return scopeStores.map((s) => {
+      const tracked = storeTracked(p, s.id);
+      const qty = p.q[s.id] ?? 0;
+      const status = productLevelStatus(p.q, p.low_stock_threshold, s.id);
+      const { bg, color } = tracked
+        ? statusColors(status)
+        : { bg: 'var(--it-surface)', color: 'var(--it-text-disabled)' };
+      return (
+        <span
+          key={s.id}
+          className="catalog-store-chip"
+          style={{
+            background: tracked && qty !== 0 ? bg : 'var(--it-surface)',
+            color,
+            borderLeftColor: storeAccent(s.id),
+          }}
+          title={
+            tracked
+              ? `${s.name}: ${qty} ${p.unit} · threshold ${effectiveThreshold(p.low_stock_threshold)}`
+              : `${s.name}: not stocked here`
+          }
+        >
+          <span className="catalog-store-chip__code">{s.code}</span>
+          <span className="catalog-store-chip__qty">{tracked ? qty : '–'}</span>
+        </span>
+      );
+    });
   };
 
   const renderCards = (items: SearchIndexProduct[]): React.ReactElement => (

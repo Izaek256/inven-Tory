@@ -217,6 +217,25 @@ describe('ProductsCatalogView — search', () => {
   });
 });
 
+describe('ProductsCatalogView — store distribution', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.location.hash = '';
+  });
+
+  it('shows a pill for every store on each product card', async () => {
+    render(<ProductsCatalogView />, { wrapper });
+
+    await waitFor(() => {
+      const card = screen.getByTestId('catalog-card-p0');
+      expect(card.querySelectorAll('.catalog-store-chip')).toHaveLength(3);
+      expect(card.textContent).toContain('MAIN');
+      expect(card.textContent).toContain('DEPOT');
+      expect(card.textContent).toContain('STORE3');
+    });
+  });
+});
+
 describe('ProductsCatalogView — hash state', () => {
   beforeEach(() => {
     vi.clearAllMocks();
