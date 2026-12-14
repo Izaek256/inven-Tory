@@ -332,6 +332,23 @@ async function _localSessionFromCredentials(
 }
 
 /**
+ * Sign in to a specific server and cache the resulting session.
+ *
+ * Used by the Settings › Sync & server linking flow. Unlike ``login()`` this
+ * always talks to the server, never falls back to a local offline session, and
+ * stores the real JWT so sync works immediately after linking.
+ */
+export async function loginToServer(
+  apiBaseUrl: string,
+  username: string,
+  password: string,
+  deviceId: string,
+  timeoutMs = 15000,
+): Promise<AuthSession> {
+  return _apiLogin(username, password, deviceId, apiBaseUrl, timeoutMs);
+}
+
+/**
  * Call the central API login endpoint and cache the resulting session.
  */
 async function _apiLogin(

@@ -43,6 +43,7 @@ import {
   normaliseServerUrl,
   setApiBaseUrl,
 } from '../../services/appSettings';
+import { loginToServer } from '../../services/tauriAuthService';
 
 type Step = 'idle' | 'checking' | 'signing' | 'saving' | 'syncing' | 'done';
 
@@ -190,36 +191,24 @@ export const ServerSection: React.FC = () => {
       const health = await fetch(`${target.origin}/health`);
       if (!health.ok) throw new Error(`Server health check failed (${health.status}).`);
 
-      // ── 2. Sign in ────────────────────────────────────────────────────
+      // ── 2. Sign in and cache the server session ───────────────────────
+      // Uses the auth service so the real JWT lands in the OS keychain;
+      // sync reads its token from there. A raw fetch here used to discard the
+      // tokens, which left the device "linked" but unable to sync.
       setStep('signing');
       const deviceId = await readDeviceId();
-      const resp = await fetch(`${target.url}/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: username.trim(),
-          password,
-          device_id: deviceId,
-        }),
-      });
-
-      if (!resp.ok) {
-        const body = (await resp.json().catch(() => ({}))) as {
-          detail?: string;
-          code?: string;
-        };
-        // Handle server-reported device-conflict explicitly.
-        if (
-          body.code === 'DEVICE_REGISTERED_TO_DIFFERENT_ACCOUNT' ||
-          (body.detail ?? '').includes('registered')
-        ) {
+      try {
+        await loginToServer(target.url, username.trim(), password, deviceId);
+      } catch (signInErr) {
+        const detail = signInErr instanceof Error ? signInErr.message : String(signInErr);
+        if (detail.toLowerCase().includes('registered')) {
           throw new Error(
             `This device is already registered to a different account on that server. ` +
               `To re-register under a new account you must unlink first (use "Change…"), then ` +
               `delete this device from the server's admin panel, and then link again.`,
           );
         }
-        throw new Error(body.detail ?? `Sign-in failed (${resp.status}).`);
+        throw new Error(detail || 'Sign-in failed.');
       }
 
       // ── 3. Save URL ───────────────────────────────────────────────────
