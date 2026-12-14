@@ -9,7 +9,7 @@ All notable changes to invenTory are documented in this file. This project adher
 ### Added
 
 - **Tenant foundation.** Per-company tenants, single-use hashed setup codes, an admin CLI to issue them, and a shared `POST /api/v1/tenants/claim` endpoint used by both Genesis and Settings.
-- **Safe linking from Settings.** First link uses a setup code; re-linking uses the server account. The desktop login is verified locally before the device is tied to the server.
+- **Safe linking from Settings.** Linking signs in with the server account and caches the real JWT in the OS keychain; the password is never stored. First-account creation uses a single-use setup code through the API/CLI.
 - **Persisted sync session and server identity.** The refresh token is kept in the OS keychain, and a server identity stamp in SQLite decides whether a different/empty server needs a full re-seed.
 
 ### Changed
