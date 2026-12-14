@@ -49,7 +49,7 @@ docker compose -f infra/docker/docker-compose.prod.yml ps
 curl -fsS https://api.example.com/health
 ```
 
-Expected health response: `{"status":"ok","version":"1.4.1"}`.
+Expected health response: `{"status":"ok","version":"1.5.0"}`.
 
 The API container waits for Postgres, runs `alembic upgrade head` when `RUN_MIGRATIONS=true`, then starts Uvicorn with `--proxy-headers`.
 
@@ -89,7 +89,7 @@ In production `/docs`, `/redoc` and `/openapi.json` return 404 unless `ENABLE_DO
 3. Environment variables (Production and Preview as needed):
    - `VITE_API_BASE_URL=https://api.example.com/api/v1`
    - `VITE_WEB_DEVICE_ID=<registered device id>`
-   - `VITE_APP_VERSION=1.4.1`
+   - `VITE_APP_VERSION=1.5.0`
    - `VITE_API_CACHE_TTL_MS=30000`
 4. Deploy. Add the resulting domain to `CORS_ORIGINS_RAW` on the API and redeploy the API. For preview deployments set `CORS_ORIGIN_REGEX` (for example `https://.*\.vercel\.app`) or add each preview origin.
 5. Register the dashboard device on the server with the same ID as `VITE_WEB_DEVICE_ID`. The installed web app cannot sync until the server knows that device.

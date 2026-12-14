@@ -494,7 +494,7 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
               padding: '2px 6px',
             }}
           >
-            v1.4.1
+            v{import.meta.env.VITE_APP_VERSION}
           </span>
         </div>
         <div style={{ flex: 1 }} />

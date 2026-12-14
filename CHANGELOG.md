@@ -4,6 +4,32 @@ All notable changes to invenTory are documented in this file. This project adher
 
 ## [Unreleased]
 
+## [1.5.0] — 2026-12-14
+
+### Added
+
+- **Tenant foundation.** Per-company tenants, single-use hashed setup codes, an admin CLI to issue them, and a shared `POST /api/v1/tenants/claim` endpoint used by both Genesis and Settings.
+- **Safe linking from Settings.** First link uses a setup code; re-linking uses the server account. The desktop login is verified locally before the device is tied to the server.
+- **Persisted sync session and server identity.** The refresh token is kept in the OS keychain, and a server identity stamp in SQLite decides whether a different/empty server needs a full re-seed.
+
+### Changed
+
+- **Version 1.5.0.** New migrations, a new endpoint, and behaviour changes on `/genesis` and `/restore` make this a minor release.
+
+### Fixed
+
+- Settings no longer silently discards the server password/token; sync works when desktop and server credentials differ.
+- Device id and linked username now live in SQLite `kv_store`, so backup/restore keeps them.
+- Restore no longer reports `restored_not_linked` when a server URL was restored.
+- Unlinking shows the pending count and never clears unsynced outbox events.
+
+### Security
+
+- `/genesis` is create-only and requires a valid setup code.
+- `/restore/*` requires an authenticated token; credentials are no longer accepted in the body.
+- Login, refresh, claim and restore are rate limited and locked out after repeated failures.
+- Tenant scoping on tokens and data, with push validation of store and device ownership.
+
 ## [1.4.1] — 2026-12-12
 
 ### Added

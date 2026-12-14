@@ -116,7 +116,7 @@ app = FastAPI(
         "See the SRS for the non-negotiable design rule: never synchronize by "
         "overwriting quantities."
     ),
-    version="1.4.1",
+    version="1.5.0",
     docs_url="/docs" if _docs_enabled() else None,
     redoc_url="/redoc" if _docs_enabled() else None,
     openapi_url="/openapi.json" if _docs_enabled() else None,
@@ -253,7 +253,7 @@ async def _global_json_exception_handler(request: Request, exc: Exception) -> JS
 @app.get("/health", tags=["health"])
 async def health_check() -> dict[str, str]:
     """Liveness probe — returns service version and status."""
-    return {"status": "ok", "version": "1.4.1"}
+    return {"status": "ok", "version": "1.5.0"}
 
 
 # ---------------------------------------------------------------------------
