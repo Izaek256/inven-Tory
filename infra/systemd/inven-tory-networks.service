@@ -1,0 +1,19 @@
+[Unit]
+Description=Create invenTory Docker networks before PostgreSQL starts
+Documentation=https://github.com/Izaek256/inven-Tory/blob/develop/docs/DEPLOYMENT.md
+After=docker.service network-online.target
+Wants=network-online.target
+Before=postgresql.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Bound the wait: fail the unit if Docker never becomes ready.
+ExecStartPre=/bin/sh -c 'timeout 30 sh -c "until docker info >/dev/null 2>&1; do sleep 1; done"'
+ExecStart=/bin/sh -c 'docker network inspect inven-tory-db >/dev/null 2>&1 || docker network create --driver bridge --subnet 172.21.0.0/24 inven-tory-db'
+ExecStart=/bin/sh -c 'docker network inspect inven-tory-edge >/dev/null 2>&1 || docker network create --driver bridge --subnet 172.20.0.0/24 inven-tory-edge'
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

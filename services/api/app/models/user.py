@@ -58,6 +58,10 @@ class User(SQLAlchemyBaseUserTable[int], Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
 
     # Custom fields
+    # Nullable for backward compatibility; the migration assigns the legacy tenant.
+    tenant_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("tenants.id"), nullable=True, index=True
+    )
     username: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
     full_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # SRS §4: GLOBAL_ADMIN | INVENTORY_MANAGER | STORE_MANAGER | STORE_CLERK | AUDITOR | SYNC
@@ -66,6 +70,9 @@ class User(SQLAlchemyBaseUserTable[int], Base):
     assigned_store_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("stores.id"), nullable=True, index=True
     )
+    # Bumped on logout, password change and deactivation; every token carries
+    # the version it was minted with, so an old token stops working at once.
+    token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utc_now, nullable=False
     )

@@ -43,6 +43,7 @@ import {
   normaliseServerUrl,
   setApiBaseUrl,
 } from '../../services/appSettings';
+import { loginToServer, claimWithSetupCode } from '../../services/tauriAuthService';
 
 type Step = 'idle' | 'checking' | 'signing' | 'saving' | 'syncing' | 'done';
 
@@ -54,6 +55,8 @@ const STEP_LABEL: Record<Step, string> = {
   syncing: 'Running first sync…',
   done: 'Connected and synced.',
 };
+
+type LinkMode = 'account' | 'setup-code';
 
 /** Reads the device_id from the Tauri plugin-store (auth.dat). */
 async function readDeviceId(): Promise<string> {
@@ -135,6 +138,14 @@ export const ServerSection: React.FC = () => {
   const [restoredUnlinked, setRestoredUnlinked] = useState(false);
   const [pending, setPending] = useState(0);
   const [lastSync, setLastSync] = useState<string | null>(null);
+  const [linkMode, setLinkMode] = useState<LinkMode>('account');
+  const [setupCode, setSetupCode] = useState('');
+  // Additional fields for setup code mode (auto-filled from local data)
+  const [email, setEmail] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [storeCode, setStoreCode] = useState('');
+  const [storeName, setStoreName] = useState('');
+  const [storeAddress, setStoreAddress] = useState('');
 
   /** Set when a potential conflict is detected; cleared by user confirmation or cancel. */
   const [conflict, setConflict] = useState<ConflictWarning | null>(null);
@@ -162,6 +173,43 @@ export const ServerSection: React.FC = () => {
     })();
   }, [refreshStatus]);
 
+  // Load local user and store data for setup code mode
+  useEffect(() => {
+    if (linkMode === 'setup-code') {
+      void (async (): Promise<void> => {
+        try {
+          if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+            const { get_first_user } = await import('../../services/tauriAuthService');
+            const { getStores } = await import('../../services/tauriStoreService');
+
+            // Get first user
+            const user = await get_first_user();
+            if (user) {
+              setUsername(user.username);
+              setEmail(user.email || '');
+              setFullName(user.full_name || '');
+            }
+
+            // Get first store for reference, but don't auto-fill store code
+            // Setup code creates a NEW store on the server, so we need a unique code
+            const stores = await getStores();
+            if (stores && stores.length > 0) {
+              // Auto-fill store name but generate a unique code for the server
+              setStoreName(stores[0].name);
+              setStoreAddress(stores[0].address || '');
+              // Generate a unique store code by appending timestamp suffix
+              const baseCode = stores[0].code;
+              const suffix = Date.now().toString(36).slice(-4).toUpperCase();
+              setStoreCode(`${baseCode}-${suffix}`);
+            }
+          }
+        } catch (err) {
+          console.error('Failed to load local data:', err);
+        }
+      })();
+    }
+  }, [linkMode]);
+
   /**
    * Core connect logic, called after any conflict has been acknowledged.
    * Performs health check → login → save → sync.
@@ -179,9 +227,32 @@ export const ServerSection: React.FC = () => {
     }
     setWarning(target.warning);
 
-    if (!username.trim() || !password) {
+    if (linkMode === 'account' && (!username.trim() || !password)) {
       setError('Enter the server account username and password to link this device.');
       return;
+    }
+
+    if (linkMode === 'setup-code' && !setupCode.trim()) {
+      setError('Enter the setup code to claim your account on this server.');
+      return;
+    }
+
+    if (linkMode === 'setup-code') {
+      if (
+        !username.trim() ||
+        !email.trim() ||
+        !fullName.trim() ||
+        !password ||
+        !storeCode.trim() ||
+        !storeName.trim()
+      ) {
+        setError('Please fill in all required fields for setup code linking.');
+        return;
+      }
+      if (password.length < 8) {
+        setError('Password must be at least 8 characters.');
+        return;
+      }
     }
 
     try {
@@ -190,46 +261,62 @@ export const ServerSection: React.FC = () => {
       const health = await fetch(`${target.origin}/health`);
       if (!health.ok) throw new Error(`Server health check failed (${health.status}).`);
 
-      // ── 2. Sign in ────────────────────────────────────────────────────
+      // ── 2. Sign in and cache the server session ───────────────────────
+      // Uses the auth service so the real JWT lands in the OS keychain;
+      // sync reads its token from there. A raw fetch here used to discard the
+      // tokens, which left the device "linked" but unable to sync.
       setStep('signing');
       const deviceId = await readDeviceId();
-      const resp = await fetch(`${target.url}/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: username.trim(),
-          password,
-          device_id: deviceId,
-        }),
-      });
-
-      if (!resp.ok) {
-        const body = (await resp.json().catch(() => ({}))) as {
-          detail?: string;
-          code?: string;
-        };
-        // Handle server-reported device-conflict explicitly.
-        if (
-          body.code === 'DEVICE_REGISTERED_TO_DIFFERENT_ACCOUNT' ||
-          (body.detail ?? '').includes('registered')
-        ) {
+      try {
+        if (linkMode === 'account') {
+          await loginToServer(target.url, username.trim(), password, deviceId);
+        } else {
+          await claimWithSetupCode(
+            target.url,
+            setupCode.trim(),
+            username.trim(),
+            email.trim(),
+            fullName.trim(),
+            password,
+            storeCode.trim(),
+            storeName.trim(),
+            storeAddress || undefined,
+            deviceId,
+          );
+        }
+      } catch (signInErr) {
+        const detail = signInErr instanceof Error ? signInErr.message : String(signInErr);
+        if (detail.toLowerCase().includes('registered')) {
           throw new Error(
             `This device is already registered to a different account on that server. ` +
               `To re-register under a new account you must unlink first (use "Change…"), then ` +
               `delete this device from the server's admin panel, and then link again.`,
           );
         }
-        throw new Error(body.detail ?? `Sign-in failed (${resp.status}).`);
+        throw new Error(detail || 'Sign-in failed.');
       }
 
       // ── 3. Save URL ───────────────────────────────────────────────────
       setStep('saving');
       await setApiBaseUrl(target.url);
-      await saveLinkedUsername(username.trim());
+      // When using setup code, we'll get the username from the claim response
+      // For now, we'll set it after successful link
+      const session = await (async () => {
+        if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+          const { getSession } = await import('../../services/tauriAuthService');
+          return await getSession();
+        }
+        return null;
+      })();
+      const linkedName = session?.username || (linkMode === 'account' ? username.trim() : null);
+      if (linkedName) {
+        await saveLinkedUsername(linkedName);
+        setLinkedUsername(linkedName);
+      }
       setLinkedUrl(target.url);
-      setLinkedUsername(username.trim());
       setChanging(false);
       setPassword('');
+      setSetupCode('');
       setConflict(null);
       setConflictAcknowledged(false);
 
@@ -461,56 +548,299 @@ export const ServerSection: React.FC = () => {
             <code>https://inventory.example.com</code>
           </p>
 
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <label style={{ fontSize: 12, fontWeight: 600, flex: '1 1 180px' }}>
-              Username
-              <input
-                type="text"
-                value={username}
-                onChange={(e) => {
-                  setUsername(e.target.value);
-                  setConflict(null);
-                  setConflictAcknowledged(false);
-                }}
-                autoComplete="username"
-                data-testid="server-username-input"
-                style={{
-                  display: 'block',
-                  width: '100%',
-                  marginTop: 4,
-                  padding: '7px 9px',
-                  border: '1px solid var(--it-border)',
-                  background: 'var(--it-card)',
-                  color: 'var(--it-text-primary)',
-                  fontSize: 13,
-                }}
-              />
-            </label>
-            <label style={{ fontSize: 12, fontWeight: 600, flex: '1 1 180px' }}>
-              Password
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete="current-password"
-                data-testid="server-password-input"
-                style={{
-                  display: 'block',
-                  width: '100%',
-                  marginTop: 4,
-                  padding: '7px 9px',
-                  border: '1px solid var(--it-border)',
-                  background: 'var(--it-card)',
-                  color: 'var(--it-text-primary)',
-                  fontSize: 13,
-                }}
-              />
-            </label>
+          {/* Link mode toggle */}
+          <div
+            style={{
+              display: 'flex',
+              gap: '8px',
+              marginBottom: '12px',
+              padding: '8px',
+              background: 'var(--it-surface)',
+              border: '1px solid var(--it-border)',
+              borderRadius: '6px',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setLinkMode('account');
+                setSetupCode('');
+              }}
+              disabled={busy}
+              style={{
+                flex: 1,
+                padding: '6px 12px',
+                border: 'none',
+                borderRadius: '4px',
+                background: linkMode === 'account' ? 'var(--it-green-surface)' : 'transparent',
+                color: linkMode === 'account' ? 'var(--it-green-text)' : 'var(--it-text-secondary)',
+                fontSize: '12px',
+                fontWeight: 600,
+                cursor: busy ? 'default' : 'pointer',
+              }}
+              data-testid="link-mode-account"
+            >
+              Existing Account
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLinkMode('setup-code');
+                setUsername('');
+                setPassword('');
+              }}
+              disabled={busy}
+              style={{
+                flex: 1,
+                padding: '6px 12px',
+                border: 'none',
+                borderRadius: '4px',
+                background: linkMode === 'setup-code' ? 'var(--it-green-surface)' : 'transparent',
+                color:
+                  linkMode === 'setup-code' ? 'var(--it-green-text)' : 'var(--it-text-secondary)',
+                fontSize: '12px',
+                fontWeight: 600,
+                cursor: busy ? 'default' : 'pointer',
+              }}
+              data-testid="link-mode-setup-code"
+            >
+              Setup Code
+            </button>
           </div>
-          <p style={{ margin: 0, fontSize: 11, color: 'var(--it-text-secondary)' }}>
-            Use your server account credentials — not your local PIN. Your password is sent to the
-            server over HTTPS and is not stored here.
-          </p>
+
+          <div>
+            {linkMode === 'account' ? (
+              <>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                  <label style={{ fontSize: 12, fontWeight: 600, flex: '1 1 180px' }}>
+                    Username
+                    <input
+                      type="text"
+                      value={username}
+                      onChange={(e) => {
+                        setUsername(e.target.value);
+                        setConflict(null);
+                        setConflictAcknowledged(false);
+                      }}
+                      autoComplete="username"
+                      data-testid="server-username-input"
+                      style={{
+                        display: 'block',
+                        width: '100%',
+                        marginTop: 4,
+                        padding: '7px 9px',
+                        border: '1px solid var(--it-border)',
+                        background: 'var(--it-card)',
+                        color: 'var(--it-text-primary)',
+                        fontSize: 13,
+                      }}
+                    />
+                  </label>
+                  <label style={{ fontSize: 12, fontWeight: 600, flex: '1 1 180px' }}>
+                    Password
+                    <input
+                      type="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      autoComplete="current-password"
+                      data-testid="server-password-input"
+                      style={{
+                        display: 'block',
+                        width: '100%',
+                        marginTop: 4,
+                        padding: '7px 9px',
+                        border: '1px solid var(--it-border)',
+                        background: 'var(--it-card)',
+                        color: 'var(--it-text-primary)',
+                        fontSize: 13,
+                      }}
+                    />
+                  </label>
+                </div>
+                <p style={{ margin: '12px 0 0', fontSize: 11, color: 'var(--it-text-secondary)' }}>
+                  Use your server account credentials — not your local PIN. Your password is sent to
+                  the server over HTTPS and is not stored here.
+                </p>
+              </>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>
+                  Setup Code
+                  <input
+                    type="text"
+                    value={setupCode}
+                    onChange={(e) => {
+                      setSetupCode(e.target.value);
+                      setConflict(null);
+                      setConflictAcknowledged(false);
+                    }}
+                    placeholder="e.g., ABC-1234-XYZ"
+                    autoComplete="off"
+                    data-testid="server-setup-code-input"
+                    style={{
+                      display: 'block',
+                      width: '100%',
+                      marginTop: 4,
+                      padding: '7px 9px',
+                      border: '1px solid var(--it-border)',
+                      background: 'var(--it-card)',
+                      color: 'var(--it-text-primary)',
+                      fontSize: 13,
+                    }}
+                  />
+                </label>
+                <p style={{ margin: 0, fontSize: 11, color: 'var(--it-text-secondary)' }}>
+                  Enter the setup code provided by your administrator to claim your account on this
+                  server. The code is single-use and will be consumed after successful linking.
+                </p>
+                <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                  <label style={{ fontSize: 12, fontWeight: 600, flex: '1 1 180px' }}>
+                    Username
+                    <input
+                      type="text"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="Your username"
+                      autoComplete="username"
+                      style={{
+                        display: 'block',
+                        width: '100%',
+                        marginTop: 4,
+                        padding: '7px 9px',
+                        border: '1px solid var(--it-border)',
+                        background: 'var(--it-card)',
+                        color: 'var(--it-text-primary)',
+                        fontSize: 13,
+                      }}
+                    />
+                  </label>
+                  <label style={{ fontSize: 12, fontWeight: 600, flex: '1 1 180px' }}>
+                    Email
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="your@email.com"
+                      autoComplete="email"
+                      style={{
+                        display: 'block',
+                        width: '100%',
+                        marginTop: 4,
+                        padding: '7px 9px',
+                        border: '1px solid var(--it-border)',
+                        background: 'var(--it-card)',
+                        color: 'var(--it-text-primary)',
+                        fontSize: 13,
+                      }}
+                    />
+                  </label>
+                </div>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>
+                  Full Name
+                  <input
+                    type="text"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Your full name"
+                    autoComplete="name"
+                    style={{
+                      display: 'block',
+                      width: '100%',
+                      marginTop: 4,
+                      padding: '7px 9px',
+                      border: '1px solid var(--it-border)',
+                      background: 'var(--it-card)',
+                      color: 'var(--it-text-primary)',
+                      fontSize: 13,
+                    }}
+                  />
+                </label>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>
+                  Password
+                  <input
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Create a password"
+                    autoComplete="new-password"
+                    style={{
+                      display: 'block',
+                      width: '100%',
+                      marginTop: 4,
+                      padding: '7px 9px',
+                      border: '1px solid var(--it-border)',
+                      background: 'var(--it-card)',
+                      color: 'var(--it-text-primary)',
+                      fontSize: 13,
+                    }}
+                  />
+                </label>
+                <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                  <label style={{ fontSize: 12, fontWeight: 600, flex: '1 1 180px' }}>
+                    Store Code
+                    <input
+                      type="text"
+                      value={storeCode}
+                      onChange={(e) => setStoreCode(e.target.value)}
+                      placeholder="e.g., MAIN"
+                      style={{
+                        display: 'block',
+                        width: '100%',
+                        marginTop: 4,
+                        padding: '7px 9px',
+                        border: '1px solid var(--it-border)',
+                        background: 'var(--it-card)',
+                        color: 'var(--it-text-primary)',
+                        fontSize: 13,
+                      }}
+                    />
+                  </label>
+                  <label style={{ fontSize: 12, fontWeight: 600, flex: '1 1 180px' }}>
+                    Store Name
+                    <input
+                      type="text"
+                      value={storeName}
+                      onChange={(e) => setStoreName(e.target.value)}
+                      placeholder="e.g., Main Store"
+                      style={{
+                        display: 'block',
+                        width: '100%',
+                        marginTop: 4,
+                        padding: '7px 9px',
+                        border: '1px solid var(--it-border)',
+                        background: 'var(--it-card)',
+                        color: 'var(--it-text-primary)',
+                        fontSize: 13,
+                      }}
+                    />
+                  </label>
+                </div>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>
+                  Store Address (optional)
+                  <input
+                    type="text"
+                    value={storeAddress}
+                    onChange={(e) => setStoreAddress(e.target.value)}
+                    placeholder="123 Main St, City"
+                    style={{
+                      display: 'block',
+                      width: '100%',
+                      marginTop: 4,
+                      padding: '7px 9px',
+                      border: '1px solid var(--it-border)',
+                      background: 'var(--it-card)',
+                      color: 'var(--it-text-primary)',
+                      fontSize: 13,
+                    }}
+                  />
+                </label>
+                <p style={{ margin: 0, fontSize: 11, color: 'var(--it-text-secondary)' }}>
+                  Your local data has been auto-filled. The store code is made unique for the server
+                  to avoid conflicts with your local store.
+                </p>
+              </div>
+            )}
+          </div>
 
           {/* ── Conflict warning block ── */}
           {conflict && !conflictAcknowledged && (

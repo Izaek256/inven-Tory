@@ -1,29 +1,13 @@
 name: inven-tory-prod
 
-services:
-  postgres:
-    image: postgres:16-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
-      PGCONNECT_TIMEOUT: "10"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    networks:
-      - backend
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 20s
-    deploy:
-      resources:
-        limits:
-          memory: 1g
+# Production topology (WP0):
+#   Internet -> Caddy -> FastAPI container -> PostgreSQL on the VPS host.
+#
+# PostgreSQL is a native system service (not a container). The API reaches it
+# through the Docker bridge gateway of the inven-tory-db network (172.21.0.1).
+# See docs/DEPLOYMENT.md for host installation and backup instructions.
 
+services:
   api:
     build:
       context: ../..
@@ -32,13 +16,16 @@ services:
     env_file:
       - .env.production
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
-    depends_on:
-      postgres:
-        condition: service_healthy
+      # Host PostgreSQL through the inven-tory-db bridge gateway. The value is
+      # defined in .env.production (loaded explicitly with --env-file).
+      DATABASE_URL: ${DATABASE_URL}
+      # Trust only the Caddy container's fixed address for X-Forwarded-For.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.20.0.10}
     networks:
-      - backend
-      - edge
+      edge:
+        ipv4_address: 172.20.0.11
+      db:
+        ipv4_address: 172.21.0.10
     healthcheck:
       test:
         [
@@ -64,9 +51,6 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
-    environment:
-      API_DOMAIN: ${API_DOMAIN}
-      ACME_EMAIL: ${ACME_EMAIL}
     ports:
       - "80:80"
       - "443:443"
@@ -78,50 +62,26 @@ services:
       api:
         condition: service_healthy
     networks:
-      - edge
+      edge:
+        ipv4_address: 172.20.0.10
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
 
-  pg-backup:
-    image: postgres:16-alpine
-    restart: unless-stopped
-    env_file:
-      - .env.production
-    environment:
-      PGPASSWORD: ${POSTGRES_PASSWORD}
-      PGHOST: postgres
-      PGUSER: ${POSTGRES_USER}
-      PGDATABASE: ${POSTGRES_DB}
-      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
-    volumes:
-      - pg_backups:/backups
-    command:
-      - sh
-      - -c
-      - |
-        mkdir -p /backups
-        while true; do
-          stamp=$$(date +%Y%m%d-%H%M%S)
-          pg_dump -Fc -f "/backups/inventory-$$stamp.dump" || echo "backup failed"
-          find /backups -name 'inventory-*.dump' -mtime +$${BACKUP_RETENTION_DAYS} -delete || true
-          sleep 86400
-        done
-    depends_on:
-      postgres:
-        condition: service_healthy
-    networks:
-      - backend
-
 networks:
   edge:
-  backend:
-    internal: true
+    name: inven-tory-edge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/24
+  db:
+    name: inven-tory-db
+    ipam:
+      config:
+        - subnet: 172.21.0.0/24
 
 volumes:
-  postgres_data:
   caddy_data:
   caddy_config:
-  pg_backups:

@@ -30,6 +30,10 @@ class InventoryTransaction(Base):
     # Client-generated ULID — doubles as the idempotency key (SYNC-003/004).
     transaction_id: Mapped[str] = mapped_column(String(36), primary_key=True)
 
+    tenant_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("tenants.id"), nullable=True, index=True
+    )
+
     store_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("stores.id"), nullable=False, index=True
     )
@@ -70,6 +74,11 @@ class InventoryTransaction(Base):
     )
     # Reversal pointer (FR-MOV-009)
     original_transaction_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+    # Local operator attribution. The authenticated server account remains the
+    # owner (user_id); this keeps the desktop login that actually performed the
+    # movement without requiring the desktop user to exist on the server.
+    operator_ref: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     __table_args__ = (
         # Section 16.2 composite indexes

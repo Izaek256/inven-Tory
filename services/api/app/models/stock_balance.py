@@ -25,6 +25,10 @@ class StockBalance(Base):
     __tablename__ = "stock_balances"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+
+    tenant_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("tenants.id"), nullable=True, index=True
+    )
     store_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("stores.id"), nullable=False, index=True
     )

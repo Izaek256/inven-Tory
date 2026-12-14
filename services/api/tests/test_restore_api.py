@@ -18,7 +18,8 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import hash_password
+from app.core.security import create_access_token, hash_password
+from app.models.device import Device
 from app.models.inventory_transaction import InventoryTransaction
 from app.models.product import Product
 from app.models.stock_balance import StockBalance
@@ -41,6 +42,7 @@ async def _seed_test_env(db: AsyncSession) -> tuple[Store, User, Product, Invent
         updated_at=now,
     )
     db.add(store)
+    await db.flush()
 
     user = User(
         email=f"admin_{_uid()[:8]}@example.com",
@@ -55,6 +57,18 @@ async def _seed_test_env(db: AsyncSession) -> tuple[Store, User, Product, Invent
         updated_at=now,
     )
     db.add(user)
+    await db.flush()
+
+    device = Device(
+        id=f"DEV-{_uid()[:8]}",
+        store_id=store.id,
+        device_name="Restore test device",
+        is_active=True,
+        registered_at=now,
+        registered_by_user_id=user.id,
+    )
+    db.add(device)
+    await db.flush()
 
     product = Product(
         id=f"PROD-{_uid()[:8]}",
@@ -67,6 +81,7 @@ async def _seed_test_env(db: AsyncSession) -> tuple[Store, User, Product, Invent
         updated_at=now,
     )
     db.add(product)
+    await db.flush()
 
     balance = StockBalance(
         id=f"SB-{_uid()[:8]}",
@@ -87,8 +102,8 @@ async def _seed_test_env(db: AsyncSession) -> tuple[Store, User, Product, Invent
         quantity_delta=50,
         occurred_at=now,
         recorded_at=now,
-        user_id=str(user.id),
-        device_id="RESTORE-CLIENT",
+        user_id=user.id,
+        device_id=device.id,
         sync_status="SYNCED",
     )
     db.add(tx)
@@ -107,15 +122,17 @@ async def test_restore_preview_unauthenticated(client: TestClient, db_session: A
     assert response.status_code == 401
 
 
+def _auth(user: User) -> dict[str, str]:
+    token = create_access_token(str(user.id), user.role, "")
+    return {"Authorization": f"Bearer {token}"}
+
+
 @pytest.mark.asyncio
 async def test_restore_preview_success(client: TestClient, db_session: AsyncSession):
     """Test successful restore preview returns real DB counts."""
     _, user, _, _ = await _seed_test_env(db_session)
 
-    response = client.post(
-        "/api/v1/restore/preview",
-        json={"username": user.username, "password": "restorepass123"},
-    )
+    response = client.post("/api/v1/restore/preview", headers=_auth(user))
     assert response.status_code == 200
     data = response.json()
 
@@ -131,10 +148,7 @@ async def test_restore_start_success(client: TestClient, db_session: AsyncSessio
     """Test that restore start issues an access_token and restore_id."""
     _, user, _, _ = await _seed_test_env(db_session)
 
-    response = client.post(
-        "/api/v1/restore/start",
-        json={"username": user.username, "password": "restorepass123"},
-    )
+    response = client.post("/api/v1/restore/start", headers=_auth(user))
     assert response.status_code == 200
     data = response.json()
 
@@ -155,10 +169,7 @@ async def test_restore_critical_success(client: TestClient, db_session: AsyncSes
     """Test successful restore critical returns stores, users, products, balances."""
     store, user, product, _ = await _seed_test_env(db_session)
 
-    start_resp = client.post(
-        "/api/v1/restore/start",
-        json={"username": user.username, "password": "restorepass123"},
-    )
+    start_resp = client.post("/api/v1/restore/start", headers=_auth(user))
     token = start_resp.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -186,10 +197,7 @@ async def test_restore_important_and_background(client: TestClient, db_session: 
     """Test important and background restore endpoints."""
     _, user, _, _ = await _seed_test_env(db_session)
 
-    start_resp = client.post(
-        "/api/v1/restore/start",
-        json={"username": user.username, "password": "restorepass123"},
-    )
+    start_resp = client.post("/api/v1/restore/start", headers=_auth(user))
     token = start_resp.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 

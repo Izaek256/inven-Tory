@@ -569,6 +569,34 @@ body {
   gap: 16px;
 }
 
+.web-login-footer {
+  text-align: center;
+  padding-top: 8px;
+}
+
+.web-login-link {
+  font-size: 13px;
+  color: var(--it-text-secondary);
+  text-decoration: none;
+  transition: color var(--it-dur-fast) var(--it-ease);
+}
+
+.web-login-link:hover {
+  color: var(--it-text-primary);
+  text-decoration: underline;
+}
+
+/* Platform icon variant */
+.brand-icon--platform {
+  background-color: var(--teal-tint);
+  color: var(--teal);
+  border-radius: var(--it-r-md);
+  padding: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 /* ── Logout button ───────────────────────────────────────────────────────── */
 
 .web-logout-btn {

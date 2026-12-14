@@ -117,6 +117,7 @@ export function useGenesisState(): UseGenesisStateReturn {
       storeName: string;
       storeAddress?: string;
       apiBaseUrl?: string;
+      setupCode?: string;
     }) => {
       setRunningGenesis(true);
       setError(null);
@@ -133,6 +134,7 @@ export function useGenesisState(): UseGenesisStateReturn {
           storeName: params.storeName,
           storeAddress: params.storeAddress,
           apiBaseUrl: params.apiBaseUrl,
+          setupCode: params.setupCode,
         });
         if (result.success) {
           // Re-check state to confirm

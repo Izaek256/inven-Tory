@@ -1,0 +1,225 @@
+/* Platform Admin UI Styles - only custom layout styles that can't use shared components */
+
+.platform-admin {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--it-bg);
+  color: var(--it-text-primary);
+}
+
+.platform-admin-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--it-border);
+  background: var(--it-surface);
+}
+
+.platform-admin-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-weight: 600;
+  font-size: 18px;
+}
+
+.platform-admin-nav {
+  display: flex;
+  gap: 8px;
+}
+
+.platform-admin-main {
+  flex: 1;
+  overflow-y: auto;
+  padding: 24px;
+}
+
+.platform-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 24px;
+}
+
+.platform-section-header h2 {
+  font-size: 24px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.platform-section-actions {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.platform-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.platform-list-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px;
+  border: 1px solid var(--it-border);
+  border-radius: var(--it-r-md);
+  background: var(--it-surface);
+  cursor: pointer;
+  transition: background-color var(--it-dur-fast) var(--it-ease);
+}
+
+.platform-list-item:hover {
+  background: var(--it-bg);
+}
+
+.platform-item-main {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.platform-item-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--it-r-md);
+  background: var(--it-bg);
+  color: var(--it-text-secondary);
+}
+
+.platform-item-content {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.platform-item-title {
+  font-weight: 500;
+  font-size: 15px;
+}
+
+.platform-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--it-text-secondary);
+}
+
+.platform-item-id {
+  font-family: var(--it-font-mono);
+  font-size: 12px;
+}
+
+.platform-item-time {
+  font-size: 12px;
+}
+
+.platform-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+}
+
+.platform-detail-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--it-border);
+  border-radius: var(--it-r-md);
+  background: var(--it-surface);
+}
+
+.platform-detail-item label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--it-text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.platform-detail-item code {
+  font-family: var(--it-font-mono);
+  font-size: 13px;
+  color: var(--it-text-secondary);
+  word-break: break-all;
+}
+
+.platform-audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.platform-audit-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px;
+  border: 1px solid var(--it-border);
+  border-radius: var(--it-r-md);
+  background: var(--it-surface);
+}
+
+.platform-audit-action {
+  font-weight: 500;
+  font-size: 14px;
+}
+
+.platform-audit-details {
+  font-size: 13px;
+  color: var(--it-text-secondary);
+}
+
+.platform-audit-time {
+  font-size: 12px;
+  color: var(--it-text-disabled);
+}
+
+/* New Setup Code Display */
+.new-code-display {
+  margin-bottom: 20px;
+  padding: 16px;
+  border: 1px solid var(--it-border);
+  border-radius: var(--it-r-md);
+  background: var(--it-surface);
+}
+
+.new-code-label {
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 8px;
+  color: var(--it-text-secondary);
+}
+
+.new-code-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.new-code-text {
+  flex: 1;
+  padding: 8px 12px;
+  border: 1px solid var(--it-border);
+  border-radius: var(--it-r-sm);
+  background: var(--it-bg);
+  font-size: 16px;
+  font-family: var(--it-font-mono);
+  word-break: break-all;
+  color: var(--it-text-primary);
+}
+
+.new-code-meta {
+  font-size: 11px;
+  color: var(--it-text-secondary);
+  margin-top: 8px;
+}

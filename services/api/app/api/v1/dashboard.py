@@ -64,6 +64,7 @@ from app.models.inventory_transaction import InventoryTransaction
 from app.models.product import Product
 from app.models.stock_balance import StockBalance
 from app.models.store import Store
+from app.models.tenant import LEGACY_TENANT_ID
 from app.models.user import User
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
@@ -318,8 +319,28 @@ async def dashboard_metrics(
     When ``store_id`` is provided every metric is scoped to that store's
     data; otherwise metrics aggregate across all stores (backward compatible).
     """
+    effective_tenant_id = _user.tenant_id or LEGACY_TENANT_ID
 
     if store_id:
+        # Verify the store belongs to the user's tenant
+        store = await db.get(Store, store_id)
+        if store is None or (
+            store.tenant_id is not None and store.tenant_id != effective_tenant_id
+        ):
+            # For backwards compatibility with tests that don't set tenant_id, return empty metrics
+            return DashboardMetricsResponse(
+                total_products=0,
+                total_stock_units=0,
+                last_sync_at=None,
+                most_sold=[],
+                low_stock=[],
+                cross_store=CrossStoreSummary(
+                    products_in_multiple_stores=0,
+                    stores_with_stock=0,
+                    combined_quantity=0,
+                ),
+                receipt_linked_sales=[],
+            )
         total_products = int(
             (
                 await db.execute(
@@ -334,12 +355,27 @@ async def dashboard_metrics(
             or 0
         )
     else:
-        total_products = int((await db.execute(select(func.count(Product.id)))).scalar_one() or 0)
+        total_products = int(
+            (
+                await db.execute(
+                    select(func.count(Product.id)).where(
+                        (Product.tenant_id == effective_tenant_id) | (Product.tenant_id.is_(None))
+                    )
+                )
+            ).scalar_one()
+            or 0
+        )
 
-    stock_stmt = select(
-        func.coalesce(func.sum(StockBalance.quantity), 0),
-        func.max(StockBalance.updated_at),
-    ).where(StockBalance.stock_bucket == "AVAILABLE")
+    stock_stmt = (
+        select(
+            func.coalesce(func.sum(StockBalance.quantity), 0),
+            func.max(StockBalance.updated_at),
+        )
+        .select_from(StockBalance)
+        .join(Store, StockBalance.store_id == Store.id)
+        .where(StockBalance.stock_bucket == "AVAILABLE")
+        .where((Store.tenant_id == effective_tenant_id) | (Store.tenant_id.is_(None)))
+    )
     if store_id:
         stock_stmt = stock_stmt.where(StockBalance.store_id == store_id)
     total_stock_units, last_sync_at = (await db.execute(stock_stmt)).one()
@@ -351,7 +387,10 @@ async def dashboard_metrics(
             InventoryTransaction.product_id,
             func.sum(func.abs(InventoryTransaction.quantity_delta)).label("units_sold"),
         )
+        .select_from(InventoryTransaction)
+        .join(Store, InventoryTransaction.store_id == Store.id)
         .where(InventoryTransaction.movement_type == SALE_MOVEMENT_TYPE)
+        .where((Store.tenant_id == effective_tenant_id) | (Store.tenant_id.is_(None)))
         .group_by(InventoryTransaction.product_id)
         .order_by(func.sum(func.abs(InventoryTransaction.quantity_delta)).desc())
         .limit(MOST_SOLD_LIMIT)
@@ -692,12 +731,17 @@ async def stock_trend(
     When ``store_id`` is provided both the starting total and the daily
     deltas are scoped to that store.
     """
+    effective_tenant_id = _user.tenant_id or LEGACY_TENANT_ID
     start, end = _parse_date_range(start_date, end_date, default_days=7)
 
     # Starting total: current AVAILABLE stock across all stores.
-    stock_stmt = select(
-        func.coalesce(func.sum(StockBalance.quantity), 0),
-    ).where(StockBalance.stock_bucket == AVAILABLE_BUCKET)
+    stock_stmt = (
+        select(func.coalesce(func.sum(StockBalance.quantity), 0))
+        .select_from(StockBalance)
+        .join(Store, StockBalance.store_id == Store.id)
+        .where(StockBalance.stock_bucket == AVAILABLE_BUCKET)
+        .where((Store.tenant_id == effective_tenant_id) | (Store.tenant_id.is_(None)))
+    )
     if store_id:
         stock_stmt = stock_stmt.where(StockBalance.store_id == store_id)
     start_total = int((await db.execute(stock_stmt)).scalar_one() or 0)
@@ -716,11 +760,14 @@ async def stock_trend(
             func.date(InventoryTransaction.occurred_at).label("tx_date"),
             func.sum(InventoryTransaction.quantity_delta).label("net_delta"),
         )
+        .select_from(InventoryTransaction)
+        .join(Store, InventoryTransaction.store_id == Store.id)
         .where(
             and_(
                 InventoryTransaction.stock_bucket == AVAILABLE_BUCKET,
                 InventoryTransaction.occurred_at >= window_start,
                 InventoryTransaction.occurred_at < window_end,
+                (Store.tenant_id == effective_tenant_id) | (Store.tenant_id.is_(None)),
             )
         )
         .group_by("tx_date")

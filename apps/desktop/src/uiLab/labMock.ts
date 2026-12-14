@@ -289,7 +289,7 @@ export async function handleLabInvoke(cmd: string, args?: unknown): Promise<unkn
     case 'get_restore_progress':
       return MOCK_RESTORE_PROGRESS;
     case 'cancel_restore':
-      return undefined;
+      return 0;
 
     // ── Stores ──────────────────────────────────────────────────────────────
     case 'get_stores':

@@ -43,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api.deps import get_current_user, get_db
 from app.core.config import settings
 from app.db import get_session_factory as _get_session_factory
+from app.models.device import Device
 from app.models.product import Product
 from app.models.stock_balance import StockBalance
 from app.models.store import Store
@@ -92,6 +93,7 @@ async def _paginated_pull(
     limit: int,
     offset: int,
     db: AsyncSession,
+    tenant_id: str | None = None,
 ) -> PullResponse:
     not_placeholder = ~or_(
         and_(
@@ -104,6 +106,8 @@ async def _paginated_pull(
     now = datetime.now(UTC)
 
     product_count_stmt = select(func.count()).select_from(Product).where(not_placeholder)
+    if tenant_id:
+        product_count_stmt = product_count_stmt.where(Product.tenant_id == tenant_id)
     if since is not None:
         product_count_stmt = product_count_stmt.where(Product.updated_at > since)
     total_products: int = (await db.execute(product_count_stmt)).scalar_one()
@@ -113,11 +117,15 @@ async def _paginated_pull(
         .select_from(Store)
         .where(Store.is_active.is_(True), not_store_placeholder)
     )
+    if tenant_id:
+        store_count_stmt = store_count_stmt.where(Store.tenant_id == tenant_id)
     if since is not None:
         store_count_stmt = store_count_stmt.where(Store.updated_at > since)
     total_stores: int = (await db.execute(store_count_stmt)).scalar_one()
 
     balance_count_stmt = select(func.count()).select_from(StockBalance)
+    if tenant_id:
+        balance_count_stmt = balance_count_stmt.where(StockBalance.tenant_id == tenant_id)
     if since is not None:
         balance_count_stmt = balance_count_stmt.where(StockBalance.updated_at > since)
     total_balances: int = (await db.execute(balance_count_stmt)).scalar_one()
@@ -141,6 +149,11 @@ async def _paginated_pull(
         .order_by(Store.name, Store.id)
     )
     balances_stmt = select(StockBalance).order_by(StockBalance.store_id, StockBalance.id)
+
+    if tenant_id:
+        products_stmt = products_stmt.where(Product.tenant_id == tenant_id)
+        stores_stmt = stores_stmt.where(Store.tenant_id == tenant_id)
+        balances_stmt = balances_stmt.where(StockBalance.tenant_id == tenant_id)
 
     if since is not None:
         products_stmt = products_stmt.where(Product.updated_at > since)
@@ -284,23 +297,22 @@ def get_ingest_session_factory() -> async_sessionmaker[AsyncSession]:
     return _get_session_factory()
 
 
-def _coerce_int(v: Any) -> int:
-    """Accept int or numeric string and return int; raise ValueError otherwise."""
+def _coerce_local_id(v: Any) -> str:
+    """Accept the desktop's local operator id (int or string) as a string.
+
+    Desktop user ids are local integers rendered as text; older clients sent a
+    bare integer. The server never uses this value for authorisation — the
+    authenticated account owns the row — so it is stored verbatim as
+    ``operator_ref`` for audit.
+    """
     if isinstance(v, bool):
-        raise TypeError("user_id must be a positive integer, not a boolean")
-    if isinstance(v, int):
-        if v <= 0:
-            raise ValueError("user_id must be a positive integer")
-        return v
-    if isinstance(v, str):
-        s = v.strip()
-        if not s.isdigit():
-            raise ValueError("user_id must be a valid positive integer")
-        iv = int(s)
-        if iv <= 0:
-            raise ValueError("user_id must be a positive integer")
-        return iv
-    raise TypeError(f"user_id must be an integer or numeric string, got {type(v).__name__}")
+        raise TypeError("user_id must be an int or string, not a boolean")
+    if isinstance(v, (int, str)):
+        text = str(v).strip()
+        if not text:
+            raise ValueError("user_id must not be empty")
+        return text[:100]
+    raise TypeError(f"user_id must be an int or string, got {type(v).__name__}")
 
 
 # ---------------------------------------------------------------------------
@@ -317,7 +329,7 @@ class TransactionPushItem(BaseModel):
     movement_type: str = Field(..., min_length=1, max_length=50)
     quantity_delta: int
     occurred_at: datetime
-    user_id: Annotated[int, BeforeValidator(_coerce_int)]
+    user_id: Annotated[str, BeforeValidator(_coerce_local_id)]
     device_id: str = Field(..., min_length=1, max_length=36)
     stock_bucket: str = Field(default="AVAILABLE", max_length=50)
     reference_number: str | None = None
@@ -503,12 +515,18 @@ async def push_events(
         # Eagerly read current_user.id into a plain Python int before any DB
         # operations that might rollback (and expire) the ORM object.
         authenticated_user_id: int = int(current_user.id)
+        tenant_id: str | None = current_user.tenant_id
 
         # Upsert any products pushed by the client to keep both DBs consistent
         if body.products:
             now_dt = datetime.now(UTC)
             for p_snap in body.products:
                 prod = await db.scalar(select(Product).where(Product.id == p_snap.id).limit(1))
+                if prod is not None and tenant_id and prod.tenant_id != tenant_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail=f"Product {p_snap.id} belongs to another tenant.",
+                    )
                 if prod is None:
                     sku_owner = await db.scalar(
                         select(Product.id).where(Product.sku == p_snap.sku).limit(1)
@@ -519,6 +537,7 @@ async def push_events(
 
                     new_p = Product(
                         id=p_snap.id,
+                        tenant_id=tenant_id,
                         sku=final_sku,
                         name=p_snap.name,
                         brand=p_snap.brand,
@@ -557,18 +576,55 @@ async def push_events(
 
         payloads: list[TransactionPayload] = []
 
-        for item in body.events:
-            effective_user_id: int = authenticated_user_id
+        # A tenant may only write to its own stores and devices. Without this,
+        # a token could push stock into another company's store.
+        if tenant_id and body.events:
+            requested_stores = {item.store_id for item in body.events}
+            owned_stores = set(
+                (
+                    await db.execute(
+                        select(Store.id).where(
+                            Store.id.in_(requested_stores),
+                            Store.tenant_id == tenant_id,
+                        )
+                    )
+                ).scalars()
+            )
+            if requested_stores - owned_stores:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Store does not belong to this tenant.",
+                )
 
+            requested_devices = {item.device_id for item in body.events}
+            owned_devices = set(
+                (
+                    await db.execute(
+                        select(Device.id).where(
+                            Device.id.in_(requested_devices),
+                            Device.tenant_id == tenant_id,
+                        )
+                    )
+                ).scalars()
+            )
+            if requested_devices - owned_devices:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Device does not belong to this tenant.",
+                )
+
+        for item in body.events:
             payloads.append(
                 TransactionPayload(
+                    tenant_id=tenant_id,
+                    operator_ref=item.user_id,
                     transaction_id=item.transaction_id,
                     store_id=item.store_id,
                     product_id=item.product_id,
                     movement_type=item.movement_type,
                     quantity_delta=item.quantity_delta,
                     occurred_at=item.occurred_at,
-                    user_id=effective_user_id,
+                    user_id=authenticated_user_id,
                     device_id=item.device_id,
                     stock_bucket=item.stock_bucket,
                     reference_number=item.reference_number,
@@ -698,7 +754,7 @@ async def pull_data(
     await _CoalescingWindow.wait("pull")
 
     async def _do_pull() -> PullResponse:
-        return await _paginated_pull(since, limit, offset, db)
+        return await _paginated_pull(since, limit, offset, db, current_user.tenant_id)
 
     response_data = await _with_timeout(_do_pull())
     return response_data
@@ -727,14 +783,18 @@ async def restore_preview(
     """
     from app.models.inventory_transaction import InventoryTransaction
 
-    # Count available data
-    stores_count = (
-        await db.execute(select(func.count()).select_from(Store).where(Store.is_active.is_(True)))
-    ).scalar_one() or 0
-    products_count = (await db.execute(select(func.count()).select_from(Product))).scalar_one() or 0
-    transactions_count = (
-        await db.execute(select(func.count()).select_from(InventoryTransaction))
-    ).scalar_one() or 0
+    # Count available data, scoped to the caller's tenant
+    tenant_id = current_user.tenant_id
+    store_stmt = select(func.count()).select_from(Store).where(Store.is_active.is_(True))
+    product_stmt = select(func.count()).select_from(Product)
+    tx_stmt = select(func.count()).select_from(InventoryTransaction)
+    if tenant_id:
+        store_stmt = store_stmt.where(Store.tenant_id == tenant_id)
+        product_stmt = product_stmt.where(Product.tenant_id == tenant_id)
+        tx_stmt = tx_stmt.where(InventoryTransaction.tenant_id == tenant_id)
+    stores_count = (await db.execute(store_stmt)).scalar_one() or 0
+    products_count = (await db.execute(product_stmt)).scalar_one() or 0
+    transactions_count = (await db.execute(tx_stmt)).scalar_one() or 0
 
     # Get last sync time (simplified - in production would track actual last sync)
     last_sync_timestamp = "Recently"
@@ -787,47 +847,30 @@ async def restore_critical(
 
         now = datetime.now(UTC)
 
-        stores = list(
-            (
-                await db.execute(
-                    select(Store).where(Store.is_active.is_(True)).limit(limit).offset(offset)
-                )
-            )
-            .scalars()
-            .all()
-        )
+        tenant_id = current_user.tenant_id
 
-        users = list(
-            (
-                await db.execute(
-                    select(User).where(User.is_active.is_(True)).limit(limit).offset(offset)
-                )
-            )
-            .scalars()
-            .all()
+        store_stmt = select(Store).where(Store.is_active.is_(True)).limit(limit).offset(offset)
+        user_stmt = select(User).where(User.is_active.is_(True)).limit(limit).offset(offset)
+        product_stmt = select(Product).limit(limit).offset(offset)
+        balance_stmt = select(StockBalance).limit(limit).offset(offset)
+        tx_stmt = (
+            select(InventoryTransaction)
+            .where(InventoryTransaction.occurred_at >= now - timedelta(hours=24))
+            .limit(limit)
+            .offset(offset)
         )
+        if tenant_id:
+            store_stmt = store_stmt.where(Store.tenant_id == tenant_id)
+            user_stmt = user_stmt.where(User.tenant_id == tenant_id)
+            product_stmt = product_stmt.where(Product.tenant_id == tenant_id)
+            balance_stmt = balance_stmt.where(StockBalance.tenant_id == tenant_id)
+            tx_stmt = tx_stmt.where(InventoryTransaction.tenant_id == tenant_id)
 
-        products = list(
-            (await db.execute(select(Product).limit(limit).offset(offset))).scalars().all()
-        )
-
-        balances = list(
-            (await db.execute(select(StockBalance).limit(limit).offset(offset))).scalars().all()
-        )
-
-        recent_cutoff = now - timedelta(hours=24)
-        recent_transactions = list(
-            (
-                await db.execute(
-                    select(InventoryTransaction)
-                    .where(InventoryTransaction.occurred_at >= recent_cutoff)
-                    .limit(limit)
-                    .offset(offset)
-                )
-            )
-            .scalars()
-            .all()
-        )
+        stores = list((await db.execute(store_stmt)).scalars().all())
+        users = list((await db.execute(user_stmt)).scalars().all())
+        products = list((await db.execute(product_stmt)).scalars().all())
+        balances = list((await db.execute(balance_stmt)).scalars().all())
+        recent_transactions = list((await db.execute(tx_stmt)).scalars().all())
 
         return CriticalRestoreResponse(
             stores=[
@@ -933,20 +976,17 @@ async def restore_important(
 
     # Get recent history (last 7 days)
     recent_cutoff = now - timedelta(days=7)
-    recent_history = list(
-        (
-            await db.execute(
-                select(InventoryTransaction).where(
-                    InventoryTransaction.occurred_at >= recent_cutoff
-                )
-            )
-        )
-        .scalars()
-        .all()
+    history_stmt = select(InventoryTransaction).where(
+        InventoryTransaction.occurred_at >= recent_cutoff
     )
+    day_book_stmt = select(DayBook)
+    if current_user.tenant_id:
+        history_stmt = history_stmt.where(InventoryTransaction.tenant_id == current_user.tenant_id)
+        day_book_stmt = day_book_stmt.where(DayBook.tenant_id == current_user.tenant_id)
+    recent_history = list((await db.execute(history_stmt)).scalars().all())
 
     # Get active day books
-    active_day_books = list((await db.execute(select(DayBook))).scalars().all())
+    active_day_books = list((await db.execute(day_book_stmt)).scalars().all())
 
     return ImportantRestoreResponse(
         recent_history=[
@@ -967,12 +1007,12 @@ async def restore_important(
         ],
         active_day_books=[
             {
-                "id": str(db.id),
-                "store_id": str(db.store_id),
-                "book_date": db.book_date.isoformat() if db.book_date else now.isoformat(),
-                "status": "COMPLETED" if db.balance_sheet_generated else "OPEN",
+                "id": str(book.id),
+                "store_id": str(book.store_id),
+                "book_date": book.book_date.isoformat() if book.book_date else now.isoformat(),
+                "status": "COMPLETED" if book.balance_sheet_generated else "OPEN",
             }
-            for db in active_day_books
+            for book in active_day_books
         ],
         server_time=now,
     )
@@ -1006,17 +1046,12 @@ async def restore_background(
 
     # Get historical transactions (older than 7 days)
     historical_cutoff = now - timedelta(days=7)
-    historical_transactions = list(
-        (
-            await db.execute(
-                select(InventoryTransaction).where(
-                    InventoryTransaction.occurred_at < historical_cutoff
-                )
-            )
-        )
-        .scalars()
-        .all()
+    history_stmt = select(InventoryTransaction).where(
+        InventoryTransaction.occurred_at < historical_cutoff
     )
+    if current_user.tenant_id:
+        history_stmt = history_stmt.where(InventoryTransaction.tenant_id == current_user.tenant_id)
+    historical_transactions = list((await db.execute(history_stmt)).scalars().all())
 
     # Analytics data (simplified - would include actual analytics in production)
     analytics = []
@@ -1124,6 +1159,13 @@ async def sync_status(
         )
         .where(SyncReceipt.received_at >= cutoff, SyncReceipt.accepted.is_(True))
     )
+    if current_user.tenant_id:
+        stmt_total = stmt_total.where(InventoryTransaction.tenant_id == current_user.tenant_id)
+        stmt_accepted = stmt_accepted.where(
+            InventoryTransaction.tenant_id == current_user.tenant_id
+        )
+    total_result = await db.execute(stmt_total)
+    total_count = total_result.scalar() or 0
     accepted_result = await db.execute(stmt_accepted)
     accepted_count: int = accepted_result.scalar() or 0
 

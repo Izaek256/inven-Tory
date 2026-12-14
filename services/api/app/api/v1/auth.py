@@ -43,6 +43,8 @@ from app.api.deps import get_current_user, get_db
 from app.auth import auth_backend, get_user_manager
 from app.auth.manager import UserManager
 from app.auth.user import User, UserCreate, UserRead, UserUpdate
+from app.core.config import settings
+from app.core.rate_limit import client_ip, rate_limiter
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -111,6 +113,7 @@ class TokenResponse(BaseModel):
     username: str
     full_name: str | None
     assigned_store_id: str | None
+    tenant_id: str | None = None
 
 
 class RefreshRequest(BaseModel):
@@ -195,6 +198,7 @@ async def register(
 )
 async def login(
     body: LoginRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),  # noqa: B008
 ) -> TokenResponse:
     """
@@ -233,6 +237,25 @@ async def login(
 
     now = datetime.now(UTC)
 
+    ip = client_ip(request)
+    user_key = f"login:user:{body.username.strip().lower()}"
+    ip_key = f"login:ip:{ip}"
+    for key in (user_key, ip_key):
+        locked = rate_limiter.is_locked(key)
+        if locked:
+            logger.warning("LOGIN_LOCKED key=%s retry_after=%s", key, locked)
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Too many failed attempts. Try again in {locked} seconds.",
+                headers={"Retry-After": str(locked)},
+            )
+    if not rate_limiter.hit(ip_key, settings.login_rate_limit_per_minute, 60):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many login attempts. Try again in a minute.",
+            headers={"Retry-After": "60"},
+        )
+
     # 1. Look up user by username (not email, for our custom login)
     result = await db.execute(
         select(User).where(func.lower(User.username) == func.lower(body.username))
@@ -240,13 +263,26 @@ async def login(
     user: User | None = result.scalars().first()
 
     if user is None or not user.is_active:
+        rate_limiter.record_failure(user_key)
         logger.warning("LOGIN_FAILURE reason=user_missing_or_inactive username=%s", body.username)
         raise _unauthorized
 
     # 2. Verify password using bcrypt directly
     if not verify_password(body.password, user.hashed_password):
+        rate_limiter.record_failure(user_key)
         logger.warning("LOGIN_FAILURE reason=wrong_password username=%s", body.username)
         raise _unauthorized
+
+    if user.tenant_id:
+        from app.models.tenant import Tenant
+
+        tenant_active = await db.scalar(select(Tenant.is_active).where(Tenant.id == user.tenant_id))
+        if tenant_active is False:
+            logger.warning("LOGIN_FAILURE reason=tenant_disabled username=%s", body.username)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This company account has been disabled. Contact your administrator.",
+            )
 
     # 3. Resolve device_id — use default if omitted
     from app.models.store import Store
@@ -282,6 +318,7 @@ async def login(
 
         device = Device(
             id=raw_device_id,
+            tenant_id=user.tenant_id,
             store_id=anchor_store_id,
             device_name=f"Auto-registered ({raw_device_id[:24]})",
             is_active=True,
@@ -324,9 +361,12 @@ async def login(
         user_id=str(user.id),
         role=user.role,
         device_id=device.id,
+        tenant_id=user.tenant_id,
+        token_version=user.token_version,
     )
-    refresh_token = create_refresh_token(user_id=str(user.id))
+    refresh_token = create_refresh_token(user_id=str(user.id), token_version=user.token_version)
 
+    rate_limiter.clear(user_key)
     logger.info("LOGIN_SUCCESS user_id=%s device_id=%s role=%s", user.id, device.id, user.role)
 
     return TokenResponse(
@@ -337,6 +377,7 @@ async def login(
         username=user.username,
         full_name=user.full_name,
         assigned_store_id=user.assigned_store_id,
+        tenant_id=user.tenant_id,
     )
 
 
@@ -353,6 +394,7 @@ async def login(
 )
 async def refresh_token(
     body: RefreshRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),  # noqa: B008
 ) -> AccessTokenResponse:
     """
@@ -368,6 +410,14 @@ async def refresh_token(
     - The desktop app calls this endpoint when reconnected to refresh an expired
       token; it must NOT discard pending outbox events while offline.
     """
+    ip_key = f"refresh:ip:{client_ip(request)}"
+    if not rate_limiter.hit(ip_key, settings.login_rate_limit_per_minute, 60):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many refresh attempts. Try again in a minute.",
+            headers={"Retry-After": "60"},
+        )
+
     _invalid = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid or expired refresh token",
@@ -396,6 +446,18 @@ async def refresh_token(
         logger.warning("REFRESH_FAILURE reason=user_inactive_or_missing user_id=%s", user_id)
         raise _invalid
 
+    if payload.get("ver", 0) != user.token_version:
+        logger.warning("REFRESH_FAILURE reason=revoked_token user_id=%s", user_id)
+        raise _invalid
+
+    if user.tenant_id:
+        from app.models.tenant import Tenant
+
+        tenant_active = await db.scalar(select(Tenant.is_active).where(Tenant.id == user.tenant_id))
+        if tenant_active is False:
+            logger.warning("REFRESH_FAILURE reason=tenant_disabled user_id=%s", user_id)
+            raise _invalid
+
     # Issue a device-less access token (device verification happens at next login)
     # We embed a sentinel device_id so the claim structure is consistent; the
     # subsequent login will re-embed the real device_id.
@@ -403,6 +465,8 @@ async def refresh_token(
         user_id=str(user.id),
         role=user.role,
         device_id="REFRESH_NO_DEVICE",
+        tenant_id=user.tenant_id,
+        token_version=user.token_version,
     )
 
     logger.info("REFRESH_SUCCESS user_id=%s", user.id)
@@ -425,18 +489,18 @@ async def refresh_token(
     status_code=status.HTTP_200_OK,
 )
 async def logout(
+    db: AsyncSession = Depends(get_db),  # noqa: B008
     current_user: User = Depends(get_current_user),  # noqa: B008
 ) -> LogoutResponse:
-    """
-    Stateless logout — the server does not maintain a token blacklist.
-    The client is responsible for discarding its cached tokens.
+    """Revoke every outstanding token for this user.
 
-    This endpoint exists so clients can signal intent (audit log hook), and to
-    provide a consistent API surface. True token revocation is handled by:
-      a) access token expiry (60 min by default)
-      b) device revocation (Section 15.1) which rejects all tokens for that device
+    Bumping ``token_version`` invalidates all access and refresh tokens the
+    user holds (all devices), which is the safe default for an explicit logout.
     """
-    logger.info("LOGOUT user_id=%s", current_user.id)
+    current_user.token_version = (current_user.token_version or 0) + 1
+    db.add(current_user)
+    await db.flush()
+    logger.info("LOGOUT user_id=%s token_version=%s", current_user.id, current_user.token_version)
     return LogoutResponse(message="Logged out. Discard your local tokens.")
 
 
@@ -509,10 +573,12 @@ async def change_password(
             detail="New password must differ from the current password.",
         )
 
-    # Update password using bcrypt
+    # Update password using bcrypt and revoke every existing token.
     current_user.hashed_password = hash_password(body.new_password)
+    current_user.token_version = (current_user.token_version or 0) + 1
     db.add(current_user)
     await db.flush()
+    await db.commit()
 
     logger.info("PASSWORD_CHANGED user_id=%s", current_user.id)
 

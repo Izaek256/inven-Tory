@@ -23,6 +23,7 @@ import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
 from passlib.context import CryptContext
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -36,10 +37,13 @@ from app.models.audit_event import AuditEvent  # noqa: F401 — registers with B
 from app.models.day_book import DayBook, DayBookEntry  # noqa: F401
 from app.models.device import Device
 from app.models.inventory_transaction import InventoryTransaction  # noqa: F401
+from app.models.platform_admin import PlatformAdmin, PlatformAuditLog  # noqa: F401
 from app.models.product import Product  # noqa: F401
+from app.models.setup_code import SetupCode  # noqa: F401
 from app.models.stock_balance import StockBalance  # noqa: F401
 from app.models.store import Store
 from app.models.sync_receipt import SyncReceipt  # noqa: F401
+from app.models.tenant import Tenant  # noqa: F401
 from app.models.transfer import Transfer  # noqa: F401
 from app.models.user import User
 
@@ -53,7 +57,18 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 @pytest.fixture(scope="session")
 def engine() -> AsyncEngine:
-    return create_async_engine(TEST_DB_URL, echo=False, future=True)
+    engine = create_async_engine(TEST_DB_URL, echo=False, future=True)
+
+    # SQLite does not enforce foreign keys unless asked. The production
+    # database is PostgreSQL, which does, so tests must too — otherwise
+    # ordering bugs like "user before its store" pass CI and fail live.
+    @event.listens_for(engine.sync_engine, "connect")
+    def _fk_on(dbapi_connection, _record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    return engine
 
 
 @pytest_asyncio.fixture(scope="session")
@@ -93,6 +108,16 @@ async def db_session(
         await _clean_db(session)
         yield session
         await session.rollback()
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter() -> Generator[None, None, None]:
+    """Rate limits are process-wide; isolate every test."""
+    from app.core.rate_limit import rate_limiter
+
+    rate_limiter.reset()
+    yield
+    rate_limiter.reset()
 
 
 # ---------------------------------------------------------------------------

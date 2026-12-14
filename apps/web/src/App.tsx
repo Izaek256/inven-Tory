@@ -38,6 +38,8 @@ import {
 import { ThemeToggle, Skeleton } from '@invenTory/ui';
 import { clearToken, getToken, set401Handler } from './services/apiClient';
 import { LoginView } from './views/LoginView';
+import { PlatformLoginView } from './views/PlatformLoginView';
+import { PlatformAdminView } from './views/PlatformAdminView';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { listStores, fetchMe, type StoreListItem } from './services/dashboardService';
 import { useLiveEvents } from './hooks/useLiveEvents';
@@ -47,6 +49,7 @@ import './styles/dashboard-phase4.css';
 import './styles/dashboard-mockup.css';
 import './styles/dashboard-overhaul.css';
 import './styles/artifact-theme.css';
+import './styles/platform-admin.css';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -286,9 +289,16 @@ function TopBar({
 
 function AppShell(): React.ReactElement {
   const [isAuthenticated, setIsAuthenticated] = useState(() => Boolean(getToken()));
+  const [isPlatformAdmin, setIsPlatformAdmin] = useState(() => {
+    // Check URL hash for platform admin mode
+    if (typeof window !== 'undefined') {
+      return window.location.hash === '#platform';
+    }
+    return false;
+  });
   const [currentView, setCurrentView] = useState<NavView>('dashboard');
   const [isOnline, setIsOnline] = useState<boolean>(
-    typeof navigator !== 'undefined' ? navigator.onLine : true,
+    typeof window !== 'undefined' ? navigator.onLine : true,
   );
   const [collapsed, setCollapsed] = useState(false);
   const [hoveredItem, setHoveredItem] = useState<string | null>(null);
@@ -309,10 +319,12 @@ function AppShell(): React.ReactElement {
     });
   }, [qc]);
 
+  const { status: liveStatus, lastUpdatedAt } = useLiveEvents(!isPlatformAdmin);
+
   const meQuery = useQuery({
     queryKey: ['me'],
     queryFn: fetchMe,
-    enabled: isAuthenticated,
+    enabled: isAuthenticated && !isPlatformAdmin,
     staleTime: 5 * 60_000,
     retry: false,
   });
@@ -321,7 +333,7 @@ function AppShell(): React.ReactElement {
   const storesQuery = useQuery({
     queryKey: ['listStores'],
     queryFn: () => listStores(),
-    enabled: isAuthenticated,
+    enabled: isAuthenticated && !isPlatformAdmin,
     staleTime: 60_000,
   });
   const storeIds = useMemo<string[]>(
@@ -391,8 +403,25 @@ function AppShell(): React.ReactElement {
     return (): void => window.removeEventListener('keydown', handleKeyDown);
   }, [isAuthenticated]);
 
-  const { status: liveStatus, lastUpdatedAt } = useLiveEvents();
+  // Platform admin mode: separate login and dashboard
+  if (isPlatformAdmin) {
+    if (!isAuthenticated) {
+      return <PlatformLoginView onLoginSuccess={() => setIsAuthenticated(true)} />;
+    }
+    return (
+      <PlatformAdminView
+        onLogout={() => {
+          clearToken();
+          qc.clear();
+          setIsAuthenticated(false);
+          setIsPlatformAdmin(false);
+          window.location.hash = '';
+        }}
+      />
+    );
+  }
 
+  // Tenant mode
   if (!isAuthenticated) {
     return <LoginView onLoginSuccess={() => setIsAuthenticated(true)} />;
   }

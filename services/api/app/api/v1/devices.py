@@ -28,6 +28,7 @@ from app.api.deps import get_db, require_permission
 from app.core.permissions import Permission
 from app.models.device import Device
 from app.models.store import Store
+from app.models.tenant import LEGACY_TENANT_ID
 from app.models.user import User
 
 logger = logging.getLogger(__name__)
@@ -139,6 +140,7 @@ async def register_device(
     # Create new device
     device = Device(
         id=str(uuid.uuid4()),
+        tenant_id=current_user.tenant_id,
         store_id=body.store_id,
         device_name=body.device_name,
         hardware_id=body.hardware_id,
@@ -187,11 +189,20 @@ async def revoke_device(
 
     AT-011: unauthorized revoke attempts are denied and logged.
     """
-    result = await db.execute(select(Device).where(Device.id == device_id))
+    effective_tenant_id = current_user.tenant_id or LEGACY_TENANT_ID
+    result = await db.execute(
+        select(Device).join(Store, Device.store_id == Store.id).where(Device.id == device_id)
+    )
     device: Device | None = result.scalars().first()
 
     if device is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found")
+
+    # Tenant isolation: a user can only revoke devices in their own tenant
+    if device.store_id:
+        store = await db.get(Store, device.store_id)
+        if store and store.tenant_id is not None and store.tenant_id != effective_tenant_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found")
 
     if not device.is_active:
         raise HTTPException(
@@ -235,7 +246,14 @@ async def list_devices(
     Return a list of all devices with optional store filter.
     Requires DEVICE_REGISTER permission.
     """
-    stmt = select(Device).order_by(Device.registered_at.desc())
+    effective_tenant_id = _user.tenant_id or LEGACY_TENANT_ID
+    stmt = (
+        select(Device)
+        .join(Store, Device.store_id == Store.id)
+        .order_by(Device.registered_at.desc())
+    )
+    # Tenant isolation: only show devices from stores in the user's tenant
+    stmt = stmt.where((Store.tenant_id == effective_tenant_id) | (Store.tenant_id.is_(None)))
     if store_id is not None:
         stmt = stmt.where(Device.store_id == store_id)
 

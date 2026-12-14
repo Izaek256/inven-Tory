@@ -25,9 +25,11 @@ from app.api.v1 import (
     day_books,
     devices,
     events,
+    platform,
     products,
     stores,
     sync,
+    tenants,
     transactions,
     transfers,
     users,
@@ -116,7 +118,7 @@ app = FastAPI(
         "See the SRS for the non-negotiable design rule: never synchronize by "
         "overwriting quantities."
     ),
-    version="1.4.1",
+    version="1.5.0",
     docs_url="/docs" if _docs_enabled() else None,
     redoc_url="/redoc" if _docs_enabled() else None,
     openapi_url="/openapi.json" if _docs_enabled() else None,
@@ -253,7 +255,7 @@ async def _global_json_exception_handler(request: Request, exc: Exception) -> JS
 @app.get("/health", tags=["health"])
 async def health_check() -> dict[str, str]:
     """Liveness probe — returns service version and status."""
-    return {"status": "ok", "version": "1.4.1"}
+    return {"status": "ok", "version": "1.5.0"}
 
 
 # ---------------------------------------------------------------------------
@@ -263,6 +265,8 @@ API_V1_PREFIX = "/api/v1"
 
 app.include_router(auth.router, prefix=API_V1_PREFIX)
 app.include_router(admin.router, prefix=API_V1_PREFIX)
+app.include_router(tenants.router, prefix=API_V1_PREFIX)
+app.include_router(platform.router, prefix=API_V1_PREFIX)
 app.include_router(dashboard.router, prefix=API_V1_PREFIX)
 app.include_router(devices.router, prefix=API_V1_PREFIX)
 app.include_router(events.router, prefix=API_V1_PREFIX)

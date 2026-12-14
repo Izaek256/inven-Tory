@@ -44,10 +44,13 @@ from app.models.audit_event import AuditEvent  # noqa: F401
 from app.models.day_book import DayBook, DayBookEntry  # noqa: F401
 from app.models.device import Device  # noqa: F401
 from app.models.inventory_transaction import InventoryTransaction  # noqa: F401
+from app.models.platform_admin import PlatformAdmin, PlatformAuditLog  # noqa: F401
 from app.models.product import Product  # noqa: F401
+from app.models.setup_code import SetupCode  # noqa: F401
 from app.models.stock_balance import StockBalance  # noqa: F401
 from app.models.store import Store  # noqa: F401
 from app.models.sync_receipt import SyncReceipt  # noqa: F401
+from app.models.tenant import Tenant  # noqa: F401
 from app.models.transfer import Transfer  # noqa: F401
 from app.models.user import User  # noqa: F401
 

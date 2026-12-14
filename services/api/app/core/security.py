@@ -59,6 +59,9 @@ def verify_password(plain: str, hashed: str) -> bool:
 ALGORITHM = "HS256"
 TOKEN_TYPE_ACCESS = "access"
 TOKEN_TYPE_REFRESH = "refresh"
+TOKEN_TYPE_PLATFORM = "platform_access"
+TENANT_AUDIENCE = "tenant"
+PLATFORM_AUDIENCE = "platform"
 
 
 def _create_token(
@@ -80,28 +83,45 @@ def _create_token(
     return jwt.encode(payload, settings.secret_key, algorithm=ALGORITHM)
 
 
-def create_access_token(user_id: str, role: str, device_id: str) -> str:
+def create_access_token(
+    user_id: str,
+    role: str,
+    device_id: str,
+    tenant_id: str | None = None,
+    token_version: int = 0,
+) -> str:
     """Issue a short-lived access token (SRS §15.1)."""
+    claims: dict[str, Any] = {
+        "role": role,
+        "device_id": device_id,
+        "ver": token_version,
+        "aud": TENANT_AUDIENCE,
+    }
+    if tenant_id:
+        claims["tenant_id"] = tenant_id
     return _create_token(
         subject=user_id,
         token_type=TOKEN_TYPE_ACCESS,
         expires_delta=timedelta(minutes=settings.access_token_expire_minutes),
-        extra_claims={"role": role, "device_id": device_id},
+        extra_claims=claims,
     )
 
 
-def create_refresh_token(user_id: str) -> str:
+def create_refresh_token(user_id: str, token_version: int = 0) -> str:
     """Issue a long-lived refresh token (SRS §15.1)."""
     return _create_token(
         subject=user_id,
         token_type=TOKEN_TYPE_REFRESH,
         expires_delta=timedelta(days=settings.refresh_token_expire_days),
+        extra_claims={"ver": token_version, "aud": TENANT_AUDIENCE},
     )
 
 
 def decode_access_token(token: str) -> dict[str, Any]:
     """Decode and validate an access token; raise JWTError on any failure."""
-    payload: dict[str, Any] = jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])
+    payload: dict[str, Any] = jwt.decode(
+        token, settings.secret_key, algorithms=[ALGORITHM], audience=TENANT_AUDIENCE
+    )
     if payload.get("type") != TOKEN_TYPE_ACCESS:
         raise JWTError("wrong token type")
     return payload
@@ -109,17 +129,50 @@ def decode_access_token(token: str) -> dict[str, Any]:
 
 def decode_refresh_token(token: str) -> dict[str, Any]:
     """Decode and validate a refresh token; raise JWTError on any failure."""
-    payload: dict[str, Any] = jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])
+    payload: dict[str, Any] = jwt.decode(
+        token, settings.secret_key, algorithms=[ALGORITHM], audience=TENANT_AUDIENCE
+    )
     if payload.get("type") != TOKEN_TYPE_REFRESH:
+        raise JWTError("wrong token type")
+    return payload
+
+
+def create_platform_token(admin_id: str, token_version: int = 0) -> str:
+    """Issue a short-lived token for the separate platform-admin identity."""
+    return _create_token(
+        subject=admin_id,
+        token_type=TOKEN_TYPE_PLATFORM,
+        expires_delta=timedelta(minutes=settings.access_token_expire_minutes),
+        extra_claims={
+            "role": "PLATFORM_ADMIN",
+            "ver": token_version,
+            "aud": PLATFORM_AUDIENCE,
+        },
+    )
+
+
+def decode_platform_token(token: str) -> dict[str, Any]:
+    """Decode a platform token; a tenant token can never pass."""
+    payload: dict[str, Any] = jwt.decode(
+        token,
+        settings.secret_key,
+        algorithms=[ALGORITHM],
+        audience=PLATFORM_AUDIENCE,
+    )
+    if payload.get("type") != TOKEN_TYPE_PLATFORM:
         raise JWTError("wrong token type")
     return payload
 
 
 __all__ = [
     "ALGORITHM",
+    "PLATFORM_AUDIENCE",
+    "TENANT_AUDIENCE",
     "create_access_token",
+    "create_platform_token",
     "create_refresh_token",
     "decode_access_token",
+    "decode_platform_token",
     "decode_refresh_token",
     "hash_password",
     "verify_password",

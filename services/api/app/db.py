@@ -80,6 +80,7 @@ def build_engine(database_url: str | None = None) -> AsyncEngine:
         @event.listens_for(engine.sync_engine, "connect")
         def _set_sqlite_pragmas(dbapi_connection, _record):
             cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute("PRAGMA cache_size=-64000")
             cursor.execute("PRAGMA temp_store=MEMORY")
             cursor.execute("PRAGMA synchronous=NORMAL")

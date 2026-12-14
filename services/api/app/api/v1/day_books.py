@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db
@@ -91,12 +92,25 @@ async def get_day_book(
     Returns:
         Dictionary containing day book details and entries
     """
-    day_book = await get_day_book_with_entries(db, day_book_id)
+    from app.models.day_book import DayBook
+    from app.models.store import Store
+
+    # Get day book with tenant filter
+    result = await db.execute(
+        select(DayBook)
+        .join(Store, DayBook.store_id == Store.id)
+        .where(
+            DayBook.id == day_book_id,
+            Store.tenant_id == current_user.tenant_id,
+        )
+    )
+    day_book = result.scalars().first()
 
     if not day_book:
         raise HTTPException(status_code=404, detail="Day book not found")
 
-    return day_book
+    day_book_data = await get_day_book_with_entries(db, day_book_id)
+    return day_book_data
 
 
 @router.post("/day-books/{day_book_id}/balance-sheet")
@@ -119,6 +133,23 @@ async def create_balance_sheet(
     Returns:
         Dictionary containing balance sheet data
     """
+    from app.models.day_book import DayBook
+    from app.models.store import Store
+
+    # Verify day book belongs to user's tenant
+    result = await db.execute(
+        select(DayBook)
+        .join(Store, DayBook.store_id == Store.id)
+        .where(
+            DayBook.id == day_book_id,
+            Store.tenant_id == current_user.tenant_id,
+        )
+    )
+    day_book = result.scalars().first()
+
+    if not day_book:
+        raise HTTPException(status_code=404, detail="Day book not found")
+
     try:
         balance_sheet = await generate_balance_sheet(db, day_book_id)
         return balance_sheet

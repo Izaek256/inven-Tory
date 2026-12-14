@@ -17,6 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db
 from app.models.inventory_transaction import InventoryTransaction
+from app.models.store import Store
+from app.models.tenant import LEGACY_TENANT_ID
 from app.models.user import User
 
 logger = logging.getLogger(__name__)
@@ -77,12 +79,16 @@ async def list_transactions(
     Return a list of transactions with optional filters.
     Requires authentication.
     """
+    effective_tenant_id = _user.tenant_id or LEGACY_TENANT_ID
     stmt = (
         select(InventoryTransaction)
+        .join(Store, InventoryTransaction.store_id == Store.id)
         .order_by(InventoryTransaction.occurred_at.desc())
         .offset(offset)
         .limit(limit)
     )
+    # Tenant isolation: only show transactions from stores in the user's tenant
+    stmt = stmt.where((Store.tenant_id == effective_tenant_id) | (Store.tenant_id.is_(None)))
 
     if store_id is not None:
         stmt = stmt.where(InventoryTransaction.store_id == store_id)
@@ -117,7 +123,15 @@ async def list_transactions(
     transactions = result.scalars().all()
 
     # Get total count (DB-side COUNT — replaces the N+1 style fetch-all+len)
-    count_stmt = select(func.count()).select_from(InventoryTransaction)
+    count_stmt = (
+        select(func.count())
+        .select_from(InventoryTransaction)
+        .join(Store, InventoryTransaction.store_id == Store.id)
+    )
+    # Tenant isolation: same filter as the main query
+    count_stmt = count_stmt.where(
+        (Store.tenant_id == effective_tenant_id) | (Store.tenant_id.is_(None))
+    )
     if store_id is not None:
         count_stmt = count_stmt.where(InventoryTransaction.store_id == store_id)
     if product_id is not None:

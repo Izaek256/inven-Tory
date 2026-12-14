@@ -197,9 +197,6 @@ export async function login(
       };
 
       await _secureWrite(session);
-
-      // Fire upgrade in background without awaiting - login() resolves immediately
-      void _tryUpgradeToServerToken(username, password, resolvedDeviceId, apiBaseUrl, session);
       return session;
     } catch (localErr) {
       const msg = localErr instanceof Error ? localErr.message : String(localErr);
@@ -332,6 +329,78 @@ async function _localSessionFromCredentials(
 }
 
 /**
+ * Sign in to a specific server and cache the resulting session.
+ *
+ * Used by the Settings › Sync & server linking flow. Unlike ``login()`` this
+ * always talks to the server, never falls back to a local offline session, and
+ * stores the real JWT so sync works immediately after linking.
+ */
+export async function loginToServer(
+  apiBaseUrl: string,
+  username: string,
+  password: string,
+  deviceId: string,
+  timeoutMs = 15000,
+): Promise<AuthSession> {
+  return _apiLogin(username, password, deviceId, apiBaseUrl, timeoutMs);
+}
+
+/**
+ * Claim a tenant account using a setup code and cache the resulting session.
+ *
+ * Used by the Settings › Sync & server linking flow when the user has a setup code
+ * instead of existing credentials. This calls the /claim endpoint to create the
+ * first account on the server.
+ */
+export async function claimWithSetupCode(
+  apiBaseUrl: string,
+  setupCode: string,
+  username: string,
+  email: string,
+  fullName: string,
+  password: string,
+  storeCode: string,
+  storeName: string,
+  storeAddress: string | undefined,
+  deviceId: string,
+  timeoutMs = 15000,
+): Promise<AuthSession> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let resp: Response;
+  try {
+    resp = await fetch(`${apiBaseUrl}/tenants/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        setup_code: setupCode,
+        username,
+        email,
+        full_name: fullName,
+        password,
+        store_code: storeCode,
+        store_name: storeName,
+        store_address: storeAddress,
+        device_id: deviceId,
+      }),
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({ detail: resp.statusText }));
+    const detail = (body as { detail?: string }).detail ?? resp.statusText;
+    throw new Error(detail);
+  }
+
+  // Claim successful - now login to get the token
+  const loginSession = await _apiLogin(username, password, deviceId, apiBaseUrl);
+  return loginSession;
+}
+
+/**
  * Call the central API login endpoint and cache the resulting session.
  */
 async function _apiLogin(
@@ -385,66 +454,6 @@ async function _apiLogin(
 
   await _secureWrite(session);
   return session;
-}
-
-/**
- * After a successful local login, attempt to upgrade to a real server session
- * in the background.  Replaces the offline sentinel token with a real JWT so
- * sync can work immediately.  Failures are silently ignored.
- */
-async function _tryUpgradeToServerToken(
-  username: string,
-  password: string,
-  deviceId: string,
-  apiBaseUrl: string | undefined,
-  currentSession: AuthSession,
-): Promise<AuthSession | null> {
-  try {
-    const resolvedApiBaseUrl = apiBaseUrl || (await getApiBaseUrl());
-
-    // Check if we're online first
-    const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
-
-    if (!isOnline) {
-      return null;
-    }
-
-    // Test basic connectivity first - short-circuit on failure
-    try {
-      const healthCheck = await fetch(`${resolvedApiBaseUrl.replace('/api/v1', '')}/health`, {
-        method: 'GET',
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!healthCheck.ok) {
-        return null;
-      }
-    } catch (healthErr) {
-      // eslint-disable-next-line no-console
-      console.error('[AuthService] Health check failed, skipping upgrade this cycle:', healthErr);
-      return null;
-    }
-
-    const upgraded = await _apiLogin(username, password, deviceId, resolvedApiBaseUrl, 15000);
-    // Merge: keep local profile data, replace token
-    const mergedSession = { ...currentSession, ...upgraded };
-    await _secureWrite(mergedSession);
-
-    // Trigger a sync after successful token upgrade
-    try {
-      const { triggerSync } = await import('./tauriSyncService');
-      void triggerSync({ apiBaseUrl: resolvedApiBaseUrl, force: true });
-    } catch (syncErr) {
-      // eslint-disable-next-line no-console
-      console.error('[AuthService] Failed to trigger sync after upgrade:', syncErr);
-    }
-
-    return mergedSession;
-  } catch (err) {
-    // Network unavailable or server error — offline session stays as-is
-    // eslint-disable-next-line no-console
-    console.error('[AuthService] TOKEN UPGRADE FAILED:', err);
-    return null;
-  }
 }
 
 /**
@@ -623,5 +632,25 @@ export async function clearOfflineExpiry(): Promise<void> {
   const session = await _secureRead();
   if (session?.token_expired_offline) {
     await _secureWrite({ ...session, token_expired_offline: false });
+  }
+}
+
+/**
+ * Get the first user from the local database for pre-filling setup code form.
+ */
+export async function get_first_user(): Promise<{
+  id: string;
+  username: string;
+  full_name: string | null;
+  email: string | null;
+} | null> {
+  if (!isTauriEnvironment()) {
+    return null;
+  }
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke('get_first_user');
+  } catch {
+    return null;
   }
 }

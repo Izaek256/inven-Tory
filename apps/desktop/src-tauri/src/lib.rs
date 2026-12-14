@@ -1042,17 +1042,20 @@ fn normalize_api_url(raw: &str) -> String {
     }
 }
 
-fn push_genesis_to_server(api_base_url: &str, username: &str, email: &str, full_name: &str, password: &str, role: &str, store_id: &str, store_code: &str, store_name: &str, store_address: &str) -> Result<bool, String> {
+fn push_genesis_to_server(api_base_url: &str, username: &str, email: &str, full_name: &str, password: &str, role: &str, store_id: &str, store_code: &str, store_name: &str, store_address: &str, setup_code: Option<&str>) -> Result<bool, String> {
     let base = normalize_api_url(api_base_url);
     let url = format!("{}/genesis", base);
     let client = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(10)).build().map_err(|e| format!("HTTP client error: {}", e))?;
-    let body = serde_json::json!({"username": username, "email": email, "full_name": full_name, "password": password, "role": role, "store_id": store_id, "store_code": store_code, "store_name": store_name, "store_address": store_address});
+    let mut body = serde_json::json!({"username": username, "email": email, "full_name": full_name, "password": password, "role": role, "store_id": store_id, "store_code": store_code, "store_name": store_name, "store_address": store_address});
+    if let Some(code) = setup_code {
+        body["setup_code"] = serde_json::json!(code);
+    }
     let resp = client.post(&url).header("Content-Type", "application/json").body(body.to_string()).send().map_err(|e| format!("Server unreachable: {}", e))?;
     if resp.status().is_success() { Ok(true) } else { Err(format!("Server returned {}: {}", resp.status(), resp.text().unwrap_or_default())) }
 }
 
 #[tauri::command]
-pub fn run_genesis(username: String, email: String, full_name: String, password: String, role: String, store_code: String, store_name: String, store_address: Option<String>, api_base_url: Option<String>) -> GenesisResult {
+pub fn run_genesis(username: String, email: String, full_name: String, password: String, role: String, store_code: String, store_name: String, store_address: Option<String>, api_base_url: Option<String>, setup_code: Option<String>) -> GenesisResult {
     let db_path = get_db_path();
     let conn = match rusqlite::Connection::open(&db_path) {
         Ok(c) => c,
@@ -1094,7 +1097,8 @@ pub fn run_genesis(username: String, email: String, full_name: String, password:
     let server_msg = if let Some(ref api_url) = api_base_url {
         let api_url = api_url.trim();
         if !api_url.is_empty() {
-            match push_genesis_to_server(api_url, &username_clean, &email.trim(), &full_name.trim(), &password, &role.trim(), &store_id, &code_clean, &name_clean, &address_clean.unwrap_or("")) {
+            let code_ref = setup_code.as_ref().map(|s| s.as_str());
+            match push_genesis_to_server(api_url, &username_clean, &email.trim(), &full_name.trim(), &password, &role.trim(), &store_id, &code_clean, &name_clean, &address_clean.unwrap_or(""), code_ref) {
                 Ok(true) => "\n[OK] Server credentials pushed.".to_string(),
                 Ok(false) => "\n(Server push skipped.)".to_string(),
                 Err(e) => format!("\n[WARN] Server push failed: {}. Local login still works offline.", e),
@@ -1463,16 +1467,26 @@ pub fn get_restore_progress() -> Result<RestoreProgress, String> {
 }
 
 #[tauri::command]
-pub fn cancel_restore() -> Result<(), String> {
-    // Reset restore progress to idle state
-    set_restore_progress("idle", "Restore cancelled", 0, false, false, false);
-
+pub fn cancel_restore() -> Result<i32, String> {
     // Get database path and open connection
     let db_path = get_db_path();
     let mut conn = match rusqlite::Connection::open(&db_path) {
         Ok(c) => c,
         Err(e) => return Err(format!("Failed to open database: {}", e)),
     };
+
+    // Count pending outbox events before deleting
+    let pending_count: i32 = conn
+        .query_row("SELECT COUNT(*) FROM outbox_events WHERE status = 'PENDING'", [], |row| row.get(0))
+        .unwrap_or(0);
+
+    // If there are pending events, return the count for UI confirmation
+    if pending_count > 0 {
+        return Ok(pending_count);
+    }
+
+    // Reset restore progress to idle state
+    set_restore_progress("idle", "Restore cancelled", 0, false, false, false);
 
     // Start a transaction for rollback
     let tx = match conn.transaction() {
@@ -1519,7 +1533,7 @@ pub fn cancel_restore() -> Result<(), String> {
         return Err(format!("Failed to commit rollback transaction: {}", e));
     }
 
-    Ok(())
+    Ok(0)
 }
 
 // Restore data application commands
@@ -1689,6 +1703,14 @@ pub fn apply_restore_background(
         pub assigned_store_id: Option<String>,
     }
 
+    #[derive(Debug, Serialize)]
+    pub struct LocalUserInfo {
+        pub id: String,
+        pub username: String,
+        pub full_name: Option<String>,
+        pub email: Option<String>,
+    }
+
     #[tauri::command]
     pub fn local_login(username: String, password: String) -> Result<LocalSession, String> {
         let db_path = get_db_path();
@@ -1777,6 +1799,37 @@ pub fn apply_restore_background(
             role,
             assigned_store_id: None, // populated from central API on next sync
         })
+    }
+
+    /// Get the first user from the local database for pre-filling setup code form
+    #[tauri::command]
+    pub fn get_first_user() -> Result<Option<LocalUserInfo>, String> {
+        let db_path = get_db_path();
+        let conn = Connection::open(&db_path)
+            .map_err(|e| format!("Failed to open local database: {}", e))?;
+
+        let _ = conn.pragma_update(None, "journal_mode", "WAL");
+        let _ = conn.pragma_update(None, "busy_timeout", 5000);
+        let _ = ensure_schema_tables(&conn);
+
+        let result = conn.query_row(
+            "SELECT id, username, full_name, email FROM users LIMIT 1",
+            [],
+            |row| {
+                Ok(LocalUserInfo {
+                    id: row.get(0)?,
+                    username: row.get(1)?,
+                    full_name: row.get(2)?,
+                    email: row.get(3)?,
+                })
+            },
+        );
+
+        match result {
+            Ok(user) => Ok(Some(user)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(format!("Database error: {}", e)),
+        }
     }
 
     #[tauri::command(async)]
@@ -7654,6 +7707,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::local_login,
+            commands::get_first_user,
             commands::get_stores,
             commands::create_store,
             commands::update_store,
