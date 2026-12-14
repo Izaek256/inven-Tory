@@ -314,6 +314,15 @@ upgrade so the database can be restored if a migration must be reversed.
 | `SECRET_KEY` | API env | yes in production | yes | JWT signing key; startup refuses the default in production |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | API env | no | no | Access token lifetime |
 | `REFRESH_TOKEN_EXPIRE_DAYS` | API env | no | no | Refresh token lifetime |
+| `SETUP_CODE_PEPPER` | API env | no | yes | Extra secret mixed into setup-code hashes |
+| `SETUP_CODE_TTL_DAYS` | API env | no | no | Setup-code lifetime (default 7 days) |
+| `RATE_LIMIT_ENABLED` | API env | no | no | Enable login/claim/restore throttling (default `true`) |
+| `LOGIN_RATE_LIMIT_PER_MINUTE` | API env | no | no | Login attempts per IP per minute |
+| `LOGIN_LOCKOUT_THRESHOLD` | API env | no | no | Failed attempts before lockout |
+| `LOGIN_LOCKOUT_WINDOW_MINUTES` | API env | no | no | Failure counting window |
+| `LOGIN_LOCKOUT_MINUTES` | API env | no | no | Lockout duration |
+| `CLAIM_RATE_LIMIT_PER_HOUR` | API env | no | no | Setup-claim attempts per IP per hour |
+| `RESTORE_RATE_LIMIT_PER_MINUTE` | API env | no | no | Restore requests per user/IP per minute |
 | `ENVIRONMENT` | API env | yes | no | `development`, `staging` or `production` |
 | `LOG_LEVEL` | API env | no | no | Python log level |
 | `CORS_ORIGINS_RAW` | API env | yes | no | Comma-separated allowed browser origins |

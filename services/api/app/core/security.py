@@ -80,13 +80,18 @@ def _create_token(
     return jwt.encode(payload, settings.secret_key, algorithm=ALGORITHM)
 
 
-def create_access_token(user_id: str, role: str, device_id: str) -> str:
+def create_access_token(
+    user_id: str, role: str, device_id: str, tenant_id: str | None = None
+) -> str:
     """Issue a short-lived access token (SRS §15.1)."""
+    claims: dict[str, Any] = {"role": role, "device_id": device_id}
+    if tenant_id:
+        claims["tenant_id"] = tenant_id
     return _create_token(
         subject=user_id,
         token_type=TOKEN_TYPE_ACCESS,
         expires_delta=timedelta(minutes=settings.access_token_expire_minutes),
-        extra_claims={"role": role, "device_id": device_id},
+        extra_claims=claims,
     )
 
 

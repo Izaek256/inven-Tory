@@ -37,9 +37,11 @@ from app.models.day_book import DayBook, DayBookEntry  # noqa: F401
 from app.models.device import Device
 from app.models.inventory_transaction import InventoryTransaction  # noqa: F401
 from app.models.product import Product  # noqa: F401
+from app.models.setup_code import SetupCode  # noqa: F401
 from app.models.stock_balance import StockBalance  # noqa: F401
 from app.models.store import Store
 from app.models.sync_receipt import SyncReceipt  # noqa: F401
+from app.models.tenant import Tenant  # noqa: F401
 from app.models.transfer import Transfer  # noqa: F401
 from app.models.user import User
 
@@ -93,6 +95,16 @@ async def db_session(
         await _clean_db(session)
         yield session
         await session.rollback()
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter() -> Generator[None, None, None]:
+    """Rate limits are process-wide; isolate every test."""
+    from app.core.rate_limit import rate_limiter
+
+    rate_limiter.reset()
+    yield
+    rate_limiter.reset()
 
 
 # ---------------------------------------------------------------------------

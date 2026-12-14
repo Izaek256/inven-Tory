@@ -1,0 +1,193 @@
+"""WP1 scenario tests: setup codes, tenant claim, genesis lockdown, restore auth."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.rate_limit import rate_limiter
+from app.core.security import create_access_token, hash_password, verify_password
+from app.core.setup_codes import hash_setup_code
+from app.models.device import Device
+from app.models.setup_code import SetupCode
+from app.models.store import Store
+from app.models.tenant import Tenant
+from app.models.user import User
+
+
+def _claim_body(code: str, username: str = "owner") -> dict:
+    return {
+        "setup_code": code,
+        "username": username,
+        "email": f"{username}@example.com",
+        "full_name": "Owner",
+        "password": "correct-horse-battery",
+        "store_code": "MAIN",
+        "store_name": "Main Store",
+        "store_id": f"STORE-{uuid.uuid4().hex[:8].upper()}",
+    }
+
+
+async def _seed_code(
+    db: AsyncSession,
+    *,
+    code: str = "INV-AAAA-BBBB-CCCC",
+    expires_in_days: int = 7,
+    used: bool = False,
+) -> tuple[Tenant, SetupCode]:
+    tenant = Tenant(id=str(uuid.uuid4()), name="Acme")
+    db.add(tenant)
+    await db.flush()
+    setup = SetupCode(
+        tenant_id=tenant.id,
+        code_hash=hash_setup_code(code),
+        expires_at=datetime.now(UTC) + timedelta(days=expires_in_days),
+        used_at=datetime.now(UTC) if used else None,
+    )
+    db.add(setup)
+    await db.commit()
+    return tenant, setup
+
+
+async def _seed_user_device(db: AsyncSession) -> tuple[User, Device]:
+    store = Store(
+        id=str(uuid.uuid4()),
+        code=f"S{uuid.uuid4().hex[:5]}",
+        name="Store",
+        is_active=True,
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    db.add(store)
+    await db.flush()
+    user = User(
+        email=f"u{uuid.uuid4().hex[:6]}@example.com",
+        username=f"u{uuid.uuid4().hex[:6]}",
+        hashed_password=hash_password("pw"),
+        role="STORE_MANAGER",
+        is_active=True,
+        assigned_store_id=store.id,
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    db.add(user)
+    await db.flush()
+    device = Device(
+        id=str(uuid.uuid4()),
+        store_id=store.id,
+        device_name="POS",
+        is_active=True,
+        registered_at=datetime.now(UTC),
+        registered_by_user_id=user.id,
+    )
+    db.add(device)
+    await db.commit()
+    return user, device
+
+
+@pytest.mark.asyncio
+async def test_L3_valid_setup_code_creates_tenant_account_and_burns_code(
+    client, db_session: AsyncSession
+) -> None:
+    tenant, setup = await _seed_code(db_session)
+    resp = client.post("/api/v1/tenants/claim", json=_claim_body("INV-AAAA-BBBB-CCCC"))
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["tenant_id"] == tenant.id
+    assert body["server_id"] == tenant.id
+    assert body["store_code"] == "MAIN"
+
+    user = await db_session.scalar(select(User).where(User.username == "owner"))
+    assert user is not None
+    assert user.tenant_id == tenant.id
+
+    refreshed = await db_session.scalar(select(SetupCode).where(SetupCode.id == setup.id))
+    assert refreshed.used_at is not None
+
+    # Replay is rejected and creates nothing.
+    replay = client.post("/api/v1/tenants/claim", json=_claim_body("INV-AAAA-BBBB-CCCC"))
+    assert replay.status_code == 409
+
+    # L2: unknown account without a setup code is rejected and creates nothing.
+    missing = client.post("/api/v1/tenants/claim", json=_claim_body("INV-NOPE-NOPE-NOPE"))
+    assert missing.status_code == 400
+    assert await db_session.scalar(select(User).where(User.username == "owner")) is not None
+
+
+@pytest.mark.asyncio
+async def test_L4_expired_and_used_codes_are_rejected(client, db_session: AsyncSession) -> None:
+    await _seed_code(db_session, code="INV-EXPD-EXPD-EXPD", expires_in_days=-1)
+    resp = client.post("/api/v1/tenants/claim", json=_claim_body("INV-EXPD-EXPD-EXPD"))
+    assert resp.status_code == 400
+
+    await _seed_code(db_session, code="INV-USED-USED-USED", used=True)
+    used = client.post("/api/v1/tenants/claim", json=_claim_body("INV-USED-USED-USED"))
+    assert used.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_L4_claim_lockout_after_repeated_bad_codes(
+    client, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "rate_limit_enabled", True)
+    monkeypatch.setattr(settings, "login_lockout_threshold", 2)
+    monkeypatch.setattr(settings, "login_lockout_minutes", 5)
+    monkeypatch.setattr(settings, "claim_rate_limit_per_hour", 100)
+    rate_limiter.reset()
+
+    for _ in range(2):
+        assert (
+            client.post("/api/v1/tenants/claim", json=_claim_body("INV-BAD1-BAD1-BAD1")).status_code
+            == 400
+        )
+    blocked = client.post("/api/v1/tenants/claim", json=_claim_body("INV-BAD2-BAD2-BAD2"))
+    assert blocked.status_code == 429
+    rate_limiter.reset()
+
+
+@pytest.mark.asyncio
+async def test_E1_genesis_requires_code_and_never_overwrites(
+    client, db_session: AsyncSession
+) -> None:
+    _tenant, _ = await _seed_code(db_session, code="INV-GENS-GENS-GENS")
+    body = _claim_body("INV-GENS-GENS-GENS", username="admin")
+    body.pop("setup_code")
+    assert client.post("/api/v1/genesis", json=body).status_code == 422
+
+    body = _claim_body("INV-GENS-GENS-GENS", username="admin")
+    first = client.post("/api/v1/genesis", json=body)
+    assert first.status_code == 200, first.text
+    user = await db_session.scalar(select(User).where(User.username == "admin"))
+    original_hash = user.hashed_password
+
+    # A second genesis with the same (now burned) code cannot change the password.
+    body["password"] = "attacker-password"
+    again = client.post("/api/v1/genesis", json=body)
+    assert again.status_code in (400, 409)
+    await db_session.refresh(user)
+    assert user.hashed_password == original_hash
+    assert verify_password("correct-horse-battery", user.hashed_password)
+    assert not verify_password("attacker-password", user.hashed_password)
+
+
+@pytest.mark.asyncio
+async def test_E2_restore_endpoints_require_auth(client) -> None:
+    assert client.post("/api/v1/restore/preview").status_code == 401
+    assert client.post("/api/v1/restore/start").status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_E2_restore_works_with_token_and_no_body(client, db_session: AsyncSession) -> None:
+    user, device = await _seed_user_device(db_session)
+    token = create_access_token(str(user.id), user.role, device.id)
+    headers = {"Authorization": f"Bearer {token}"}
+    preview = client.post("/api/v1/restore/preview", headers=headers)
+    assert preview.status_code == 200, preview.text
+    start = client.post("/api/v1/restore/start", headers=headers)
+    assert start.status_code == 200, start.text
+    assert start.json()["access_token"]

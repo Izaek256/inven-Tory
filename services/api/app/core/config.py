@@ -34,6 +34,20 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60
     refresh_token_expire_days: int = 30
 
+    # ── Tenant setup codes ─────────────────────────────────────────────────────
+    # Extra secret mixed into setup-code hashes; rotate to invalidate open codes.
+    setup_code_pepper: str = ""
+    setup_code_ttl_days: int = 7
+
+    # ── Rate limiting / lockout ────────────────────────────────────────────────
+    rate_limit_enabled: bool = True
+    login_rate_limit_per_minute: int = 20
+    login_lockout_threshold: int = 5
+    login_lockout_window_minutes: int = 15
+    login_lockout_minutes: int = 15
+    claim_rate_limit_per_hour: int = 10
+    restore_rate_limit_per_minute: int = 20
+
     # ── CORS ───────────────────────────────────────────────────────────────────
     # CORS_ORIGINS_RAW is the canonical name; CORS_ORIGINS is accepted too so
     # the older documented value keeps working.

@@ -28,6 +28,7 @@ from app.api.v1 import (
     products,
     stores,
     sync,
+    tenants,
     transactions,
     transfers,
     users,
@@ -263,6 +264,7 @@ API_V1_PREFIX = "/api/v1"
 
 app.include_router(auth.router, prefix=API_V1_PREFIX)
 app.include_router(admin.router, prefix=API_V1_PREFIX)
+app.include_router(tenants.router, prefix=API_V1_PREFIX)
 app.include_router(dashboard.router, prefix=API_V1_PREFIX)
 app.include_router(devices.router, prefix=API_V1_PREFIX)
 app.include_router(events.router, prefix=API_V1_PREFIX)

@@ -58,6 +58,7 @@ async def get_current_user(
     token = auth_header[len("Bearer ") :]
     user: User | None = None
     device_id: str | None = None
+    token_tenant_id: str | None = None
 
     # --- Try our custom JWT first ---
     try:
@@ -68,6 +69,7 @@ async def get_current_user(
             result = await db.execute(select(User).where(User.id == user_id_int))
             user = result.scalars().first()
             device_id = payload.get("device_id")
+            token_tenant_id = payload.get("tenant_id")
     except (JWTError, ValueError, AttributeError):
         user = None
 
@@ -78,6 +80,22 @@ async def get_current_user(
             detail="Could not validate credentials",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    # A token minted for one tenant can never act as another tenant's user.
+    if token_tenant_id and user.tenant_id and token_tenant_id != user.tenant_id:
+        logger.warning(
+            "AUTH_FAILURE tenant_mismatch user_id=%s token_tenant=%s",
+            user.id,
+            token_tenant_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Tenant mismatch",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    request.state.tenant_id = token_tenant_id or user.tenant_id
+    request.state.user_id = user.id
+    request.state.device_id = device_id
 
     # --- Device revocation check (only for custom tokens with device_id) ---
     if device_id and device_id != "REFRESH_NO_DEVICE":
