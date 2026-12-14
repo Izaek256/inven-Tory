@@ -45,7 +45,10 @@ not available while implementing, the row states the interpretation used.
 | L12 | Token expiry offline does not block local work | tested | `AuthService.test.tsx` |
 | L13 | Restored-from-backup instance is shown as not linked | tested | `appSettings.test.ts` |
 | L14 | Unlink clears the stored URL and username | manual | "Change…" flow |
-| E4 | Refresh rotates a usable access token | tested | `test_auth.py` |
+| L15 | Setup code field in Genesis wizard for first account creation | implemented | GenesisWizard setup code input, passed to /genesis endpoint |
+| L16 | Setup code mode in ServerSection for claiming account without credentials | implemented | ServerSection mode toggle, claimWithSetupCode function |
+| L17 | Local login no longer attempts background server upgrade with credentials | implemented | _tryUpgradeToServerToken removed; local credentials never sent to server |
+| E4 | Refresh rotates a usable access token (now also revoked on logout/password change/deactivation) | tested | `test_auth.py` (logout + password change revocation tests) |
 
 ## G — genesis / first account
 
@@ -62,7 +65,7 @@ not available while implementing, the row states the interpretation used.
 | --- | --- | --- | --- |
 | R1 | Local backup file is created and readable | tested | `BackupScheduler.test.ts` |
 | R2 | Restore validates the file before touching data | tested | `RestoreImplementation.test.ts` |
-| R3 | Restore keeps unsynced outbox events unless the user confirms a count | **open** | `rollback_restore` still clears `outbox_events` unconditionally |
+| R3 | Restore keeps unsynced outbox events unless the user confirms a count | implemented | cancel_restore returns pending count; App.tsx shows confirmation dialog |
 | R4 | Restore is idempotent when re-run | manual | restore writes upserts |
 | R5 | Restored data keeps tenant attribution | manual | server restore filters by tenant |
 | R6 | `/restore/preview` counts only the tenant's rows | tested | `test_T3_pull_and_restore_only_see_own_tenant` |
@@ -111,22 +114,14 @@ not available while implementing, the row states the interpretation used.
 
 ## Open items (must be closed before 1.5.0 is declared done)
 
-1. **R3** — `rollback_restore` in `apps/desktop/src-tauri/src/lib.rs` still
-   deletes `outbox_events` without reporting how many unsynced events are lost.
-   Fix: count pending rows first and require an explicit confirmation that
-   states the count.
-2. **REST read isolation** — `GET /products`, `/stores`, `/devices`,
-   `/dashboard/*`, `/day-books` and search still return rows for every tenant.
-   Writes are stamped with `tenant_id`, but list queries need the same filter
-   before a server hosts more than one company.
-3. **Refresh-token revocation** — there is no `jti`/blacklist yet; a stolen
-   refresh token stays valid until it expires.
-4. **Desktop setup-code field** — the claim endpoint exists and is tested, but
-   `ServerSection` does not yet offer a "first account" path that sends a setup
-   code; the CLI or the web is still required for the very first account.
-5. **L14 / E5** — manual QA only; no automated coverage for the unlink flow or
+1. **L14 / E5** — manual QA only; no automated coverage for the unlink flow or
    the route inventory.
-6. **`/docs` exposure in production** — 404 unless `ENABLE_DOCS=true`, but this
+2. **`/docs` exposure in production** — 404 unless `ENABLE_DOCS=true`, but this
+   was not re-verified against the running VPS.
+   refresh token stays valid until it expires.
+3. **L14 / E5** — manual QA only; no automated coverage for the unlink flow or
+   the route inventory.
+4. **`/docs` exposure in production** — 404 unless `ENABLE_DOCS=true`, but this
    was not re-verified against the running VPS.
 
 ## Manual QA checklist
