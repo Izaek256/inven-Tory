@@ -727,12 +727,17 @@ async def stock_trend(
     When ``store_id`` is provided both the starting total and the daily
     deltas are scoped to that store.
     """
+    effective_tenant_id = _user.tenant_id or LEGACY_TENANT_ID
     start, end = _parse_date_range(start_date, end_date, default_days=7)
 
     # Starting total: current AVAILABLE stock across all stores.
-    stock_stmt = select(
-        func.coalesce(func.sum(StockBalance.quantity), 0),
-    ).where(StockBalance.stock_bucket == AVAILABLE_BUCKET)
+    stock_stmt = (
+        select(func.coalesce(func.sum(StockBalance.quantity), 0))
+        .select_from(StockBalance)
+        .join(Store, StockBalance.store_id == Store.id)
+        .where(StockBalance.stock_bucket == AVAILABLE_BUCKET)
+        .where((Store.tenant_id == effective_tenant_id) | (Store.tenant_id.is_(None)))
+    )
     if store_id:
         stock_stmt = stock_stmt.where(StockBalance.store_id == store_id)
     start_total = int((await db.execute(stock_stmt)).scalar_one() or 0)
@@ -751,11 +756,14 @@ async def stock_trend(
             func.date(InventoryTransaction.occurred_at).label("tx_date"),
             func.sum(InventoryTransaction.quantity_delta).label("net_delta"),
         )
+        .select_from(InventoryTransaction)
+        .join(Store, InventoryTransaction.store_id == Store.id)
         .where(
             and_(
                 InventoryTransaction.stock_bucket == AVAILABLE_BUCKET,
                 InventoryTransaction.occurred_at >= window_start,
                 InventoryTransaction.occurred_at < window_end,
+                (Store.tenant_id == effective_tenant_id) | (Store.tenant_id.is_(None)),
             )
         )
         .group_by("tx_date")
