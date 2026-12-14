@@ -35,6 +35,7 @@ from app.models.inventory_transaction import InventoryTransaction
 from app.models.product import Product
 from app.models.stock_balance import StockBalance
 from app.models.store import Store
+from app.models.tenant import LEGACY_TENANT_ID
 from app.models.user import User
 
 logger = logging.getLogger(__name__)
@@ -300,15 +301,22 @@ async def get_search_index(
         ).scalar_one()
         if int(changed_product_count) + len(changed_balance_ids) <= DELTA_MAX:
             is_delta = True
+            effective_tenant_id = _user.tenant_id or LEGACY_TENANT_ID
+            tenant_filter = (Product.tenant_id == effective_tenant_id) | (Product.tenant_id.is_(None))
             if changed_balance_ids:
                 products_stmt = select(Product).where(
-                    or_(
-                        Product.updated_at > since_dt,
-                        Product.id.in_(changed_balance_ids),
+                    and_(
+                        tenant_filter,
+                        or_(
+                            Product.updated_at > since_dt,
+                            Product.id.in_(changed_balance_ids),
+                        ),
                     )
                 )
             else:
-                products_stmt = select(Product).where(Product.updated_at > since_dt)
+                products_stmt = select(Product).where(
+                    and_(tenant_filter, Product.updated_at > since_dt)
+                )
             # Note: hard-deletes cannot be detected without a tombstone table.
             # deleted_ids stays empty until a product_deletions table exists.
         else:
@@ -317,7 +325,17 @@ async def get_search_index(
             is_delta = False
 
     if not is_delta:
-        products_stmt = select(Product).where(Product.is_active.is_(True)).order_by(Product.name)
+        effective_tenant_id = _user.tenant_id or LEGACY_TENANT_ID
+        products_stmt = (
+            select(Product)
+            .where(
+                and_(
+                    Product.is_active.is_(True),
+                    (Product.tenant_id == effective_tenant_id) | (Product.tenant_id.is_(None)),
+                )
+            )
+            .order_by(Product.name)
+        )
 
     result = await db.execute(products_stmt)
     products_list: list[Product] = list(result.scalars().all())
@@ -450,6 +468,8 @@ async def list_products(
     Requires authentication.
     """
     stmt = select(Product).order_by(Product.name).offset(offset).limit(limit)
+    effective_tenant_id = _user.tenant_id or LEGACY_TENANT_ID
+    stmt = stmt.where((Product.tenant_id == effective_tenant_id) | (Product.tenant_id.is_(None)))
     if is_active is not None:
         stmt = stmt.where(Product.is_active == is_active)
     result = await db.execute(stmt)
@@ -821,6 +841,8 @@ async def search_products(
     """
 
     if q.strip():
+        effective_tenant_id = _user.tenant_id or LEGACY_TENANT_ID
+        tenant_clause = (Product.tenant_id == effective_tenant_id) | (Product.tenant_id.is_(None))
         if db.bind.dialect.name == "postgresql":
             # Trigram-accelerated token-AND substring search with ranking.
             # Each whitespace-separated token must match at least ONE of the
@@ -858,6 +880,7 @@ async def search_products(
                     token_clauses.append(col_clause)
 
                 where_clause = and_(*token_clauses) if len(token_clauses) > 1 else token_clauses[0]
+                where_clause = and_(where_clause, tenant_clause)
 
             # Ranking expression: exact SKU = 100, SKU prefix = 50, name prefix = 20, else 1
             q_lower = q.strip().lower()
@@ -886,10 +909,13 @@ async def search_products(
                     long_tokens = [t for t in tokens if len(t) >= 4]
                     if long_tokens:
                         sim_token = long_tokens[0]
-                        sim_clause = or_(
-                            func.similarity(Product.name, sim_token) > 0.2,
-                            func.similarity(func.coalesce(Product.brand, ""), sim_token) > 0.2,
-                            func.similarity(func.coalesce(Product.model, ""), sim_token) > 0.2,
+                        sim_clause = and_(
+                            tenant_clause,
+                            or_(
+                                func.similarity(Product.name, sim_token) > 0.2,
+                                func.similarity(func.coalesce(Product.brand, ""), sim_token) > 0.2,
+                                func.similarity(func.coalesce(Product.model, ""), sim_token) > 0.2,
+                            ),
                         )
                         stmt = (
                             select(Product)
@@ -901,18 +927,28 @@ async def search_products(
                         count_stmt = select(func.count()).select_from(Product).where(sim_clause)
                         total = (await db.execute(count_stmt)).scalar_one()
             else:
-                stmt = select(Product).order_by(Product.name).limit(limit).offset(offset)
-                count_stmt = select(func.count()).select_from(Product)
+                stmt = (
+                    select(Product)
+                    .where(tenant_clause)
+                    .order_by(Product.name)
+                    .limit(limit)
+                    .offset(offset)
+                )
+                count_stmt = select(func.count()).select_from(Product).where(tenant_clause)
                 total = (await db.execute(count_stmt)).scalar_one()
         else:
             term = f"%{q.lower()}%"
-            where_clause = or_(
-                func.lower(Product.name).like(term),
-                func.lower(Product.sku).like(term),
-                func.lower(func.coalesce(Product.brand, "")).like(term),
-                func.lower(func.coalesce(Product.model, "")).like(term),
-                func.lower(func.coalesce(Product.barcode, "")).like(term),
-                func.lower(func.coalesce(Product.alternate_names, "")).like(term),
+            effective_tenant_id = _user.tenant_id or LEGACY_TENANT_ID
+            where_clause = and_(
+                (Product.tenant_id == effective_tenant_id) | (Product.tenant_id.is_(None)),
+                or_(
+                    func.lower(Product.name).like(term),
+                    func.lower(Product.sku).like(term),
+                    func.lower(func.coalesce(Product.brand, "")).like(term),
+                    func.lower(func.coalesce(Product.model, "")).like(term),
+                    func.lower(func.coalesce(Product.barcode, "")).like(term),
+                    func.lower(func.coalesce(Product.alternate_names, "")).like(term),
+                ),
             )
             stmt = (
                 select(Product)
@@ -924,8 +960,17 @@ async def search_products(
             count_stmt = select(func.count()).select_from(Product).where(where_clause)
             total = (await db.execute(count_stmt)).scalar_one()
     else:
-        stmt = select(Product).order_by(Product.name).limit(limit).offset(offset)
-        count_stmt = select(func.count()).select_from(Product)
+        effective_tenant_id = _user.tenant_id or LEGACY_TENANT_ID
+        stmt = (
+            select(Product)
+            .where((Product.tenant_id == effective_tenant_id) | (Product.tenant_id.is_(None)))
+            .order_by(Product.name)
+            .limit(limit)
+            .offset(offset)
+        )
+        count_stmt = select(func.count()).select_from(Product).where(
+            (Product.tenant_id == effective_tenant_id) | (Product.tenant_id.is_(None))
+        )
         total = (await db.execute(count_stmt)).scalar_one()
 
     result = await db.execute(stmt)
