@@ -114,6 +114,20 @@ export function LoginView({ onLoginSuccess }: LoginViewProps): React.ReactElemen
             Sign in
           </Button>
         </form>
+
+        <div className="web-login-footer">
+          <a
+            href="#platform"
+            className="web-login-link"
+            onClick={(e) => {
+              e.preventDefault();
+              window.location.hash = 'platform';
+              window.location.reload();
+            }}
+          >
+            Platform Admin →
+          </a>
+        </div>
       </div>
     </div>
   );

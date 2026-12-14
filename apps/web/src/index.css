@@ -569,6 +569,23 @@ body {
   gap: 16px;
 }
 
+.web-login-footer {
+  text-align: center;
+  padding-top: 8px;
+}
+
+.web-login-link {
+  font-size: 13px;
+  color: var(--it-text-secondary);
+  text-decoration: none;
+  transition: color var(--it-dur-fast) var(--it-ease);
+}
+
+.web-login-link:hover {
+  color: var(--it-text-primary);
+  text-decoration: underline;
+}
+
 /* ── Logout button ───────────────────────────────────────────────────────── */
 
 .web-logout-btn {
