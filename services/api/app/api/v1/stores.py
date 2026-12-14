@@ -35,6 +35,7 @@ from app.models.inventory_transaction import InventoryTransaction
 from app.models.product import Product
 from app.models.stock_balance import StockBalance
 from app.models.store import Store
+from app.models.tenant import LEGACY_TENANT_ID
 from app.models.user import User
 
 logger = logging.getLogger(__name__)
@@ -167,7 +168,9 @@ async def list_stores(
     Requires authentication.
     By default, excludes auto-provisioned "Auto Store" placeholders.
     """
+    effective_tenant_id = _user.tenant_id or LEGACY_TENANT_ID
     stmt = select(Store).order_by(Store.code)
+    stmt = stmt.where((Store.tenant_id == effective_tenant_id) | (Store.tenant_id.is_(None)))
     if not include_placeholders:
         stmt = stmt.where(~Store.name.startswith("Auto Store ("))
     result = await db.execute(stmt)
@@ -533,8 +536,12 @@ async def get_store_inventory(
 
     Section 14.1 mockup "VIEW" drill-down target.
     """
+    effective_tenant_id = _user.tenant_id or LEGACY_TENANT_ID
     store = await db.get(Store, store_id)
     if store is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Store not found")
+    # Tenant isolation: a user can only see their own tenant's stores
+    if store.tenant_id is not None and store.tenant_id != effective_tenant_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Store not found")
 
     # Determine last sync timestamp — most recent server_accepted_at for this store
@@ -620,6 +627,7 @@ async def get_stores_inventory_bulk(
 
     Query param: ?ids=store1,store2,store3
     """
+    effective_tenant_id = _user.tenant_id or LEGACY_TENANT_ID
     store_ids = [s.strip() for s in ids.split(",") if s.strip()]
     if not store_ids:
         return []
@@ -628,6 +636,9 @@ async def get_stores_inventory_bulk(
     for store_id in store_ids:
         store = await db.get(Store, store_id)
         if store is None:
+            continue
+        # Tenant isolation: skip stores not belonging to the user's tenant
+        if store.tenant_id is not None and store.tenant_id != effective_tenant_id:
             continue
 
         last_sync_stmt = select(func.max(InventoryTransaction.server_accepted_at)).where(

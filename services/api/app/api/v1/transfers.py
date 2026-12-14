@@ -16,6 +16,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db
+from app.models.store import Store
+from app.models.tenant import LEGACY_TENANT_ID
 from app.models.transfer import Transfer
 from app.models.user import User
 
@@ -72,7 +74,26 @@ async def list_transfers(
     Return a list of transfers with optional filters.
     Requires authentication.
     """
-    stmt = select(Transfer).order_by(Transfer.created_at.desc()).offset(offset).limit(limit)
+    effective_tenant_id = _user.tenant_id or LEGACY_TENANT_ID
+    # Join with source_store and destination_store to filter by tenant
+    # A transfer is visible if BOTH stores belong to the user's tenant
+    source_store = Store.alias("source_store")
+    dest_store = Store.alias("dest_store")
+    stmt = (
+        select(Transfer)
+        .join(source_store, Transfer.source_store_id == source_store.id)
+        .join(dest_store, Transfer.destination_store_id == dest_store.id)
+        .order_by(Transfer.created_at.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    # Tenant isolation: only show transfers where both stores are in the user's tenant
+    stmt = stmt.where(
+        (source_store.tenant_id == effective_tenant_id) | (source_store.tenant_id.is_(None))
+    )
+    stmt = stmt.where(
+        (dest_store.tenant_id == effective_tenant_id) | (dest_store.tenant_id.is_(None))
+    )
 
     if store_id is not None:
         stmt = stmt.where(
@@ -86,7 +107,19 @@ async def list_transfers(
     transfers = result.scalars().all()
 
     # Get total count (DB-side COUNT — replaces fetch-all+len)
-    count_stmt = select(func.count()).select_from(Transfer)
+    count_stmt = (
+        select(func.count())
+        .select_from(Transfer)
+        .join(source_store, Transfer.source_store_id == source_store.id)
+        .join(dest_store, Transfer.destination_store_id == dest_store.id)
+    )
+    # Tenant isolation: same filter as the main query
+    count_stmt = count_stmt.where(
+        (source_store.tenant_id == effective_tenant_id) | (source_store.tenant_id.is_(None))
+    )
+    count_stmt = count_stmt.where(
+        (dest_store.tenant_id == effective_tenant_id) | (dest_store.tenant_id.is_(None))
+    )
     if store_id is not None:
         count_stmt = count_stmt.where(
             (Transfer.source_store_id == store_id) | (Transfer.destination_store_id == store_id)
