@@ -191,3 +191,14 @@ async def test_E2_restore_works_with_token_and_no_body(client, db_session: Async
     start = client.post("/api/v1/restore/start", headers=headers)
     assert start.status_code == 200, start.text
     assert start.json()["access_token"]
+
+
+def test_G4_setup_codes_are_random_and_stored_hashed() -> None:
+    from app.core.setup_codes import generate_setup_code, hash_setup_code
+
+    code = generate_setup_code()
+    assert code.startswith("INV-") and len(code) == 18
+    assert generate_setup_code() != code
+    digest = hash_setup_code(code)
+    assert len(digest) == 64 and code not in digest
+    assert hash_setup_code(code.lower()) == digest
