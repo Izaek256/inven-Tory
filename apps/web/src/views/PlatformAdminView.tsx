@@ -20,6 +20,7 @@ import {
   Building2,
   Key,
   History,
+  Copy,
 } from 'lucide-react';
 import { Button, TextInput, Card, Modal, EmptyState, Badge } from '@invenTory/ui';
 import {
@@ -31,6 +32,7 @@ import {
   revokeSetupCode,
   getAuditLog,
   type Tenant,
+  type SetupCodeCreated,
 } from '../services/platformService';
 
 type AdminView = 'tenants' | 'audit';
@@ -307,6 +309,7 @@ function TenantDetailView({
   const qc = useQueryClient();
   const [showIssueModal, setShowIssueModal] = useState(false);
   const [expiresIn, setExpiresIn] = useState<number | null>(null);
+  const [newlyCreatedCode, setNewlyCreatedCode] = useState<SetupCodeCreated | null>(null);
 
   const setupCodesQuery = useQuery({
     queryKey: ['platform-setup-codes', tenant.id],
@@ -316,8 +319,9 @@ function TenantDetailView({
 
   const issueCodeMutation = useMutation({
     mutationFn: () => issueSetupCode(tenant.id, expiresIn),
-    onSuccess: () => {
+    onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: ['platform-setup-codes', tenant.id] });
+      setNewlyCreatedCode(data);
       setShowIssueModal(false);
       setExpiresIn(null);
     },
@@ -333,6 +337,22 @@ function TenantDetailView({
   const handleIssueCode = (e: React.FormEvent): void => {
     e.preventDefault();
     issueCodeMutation.mutate();
+  };
+
+  const handleCopyCode = async (): Promise<void> => {
+    if (newlyCreatedCode?.code) {
+      try {
+        await navigator.clipboard.writeText(newlyCreatedCode.code);
+      } catch {
+        // Fallback for older browsers
+        const textArea = document.createElement('textarea');
+        textArea.value = newlyCreatedCode.code;
+        document.body.appendChild(textArea);
+        textArea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textArea);
+      }
+    }
   };
 
   return (
@@ -396,6 +416,61 @@ function TenantDetailView({
               Issue Setup Code
             </Button>
           </div>
+
+          {newlyCreatedCode && (
+            <div
+              style={{
+                marginBottom: '20px',
+                padding: '16px',
+                background: 'var(--it-bg)',
+                border: '1px solid var(--it-border)',
+                borderRadius: '8px',
+              }}
+            >
+              <div
+                style={{
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  marginBottom: '8px',
+                  color: 'var(--it-text-secondary)',
+                }}
+              >
+                New Setup Code (copy this before closing)
+              </div>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <code
+                  style={{
+                    flex: 1,
+                    padding: '8px 12px',
+                    background: 'var(--it-card)',
+                    border: '1px solid var(--it-border)',
+                    borderRadius: '4px',
+                    fontSize: '16px',
+                    fontFamily: 'var(--it-font-mono)',
+                    wordBreak: 'break-all',
+                  }}
+                >
+                  {newlyCreatedCode.code}
+                </code>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleCopyCode}
+                  title="Copy to clipboard"
+                >
+                  <Copy size={16} />
+                </Button>
+              </div>
+              <div
+                style={{ fontSize: '11px', color: 'var(--it-text-secondary)', marginTop: '8px' }}
+              >
+                Expires:{' '}
+                {newlyCreatedCode.expires_at
+                  ? new Date(newlyCreatedCode.expires_at).toLocaleString()
+                  : 'Never'}
+              </div>
+            </div>
+          )}
 
           {setupCodesQuery.isLoading ? (
             <EmptyState heading="Loading setup codes…" variant="loading" />

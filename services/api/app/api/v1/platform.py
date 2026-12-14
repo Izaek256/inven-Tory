@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from jose import JWTError
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -549,11 +549,24 @@ async def create_setup_code(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Setup codes may last at most {max_ttl} days.",
         )
+
+    # Revoke all previous unused codes for this tenant (single active code policy)
+    now = _utc_now()
+    await db.execute(
+        update(SetupCode)
+        .where(
+            SetupCode.tenant_id == tenant_id,
+            SetupCode.used_at.is_(None),
+            SetupCode.revoked_at.is_(None),
+        )
+        .values(revoked_at=now)
+    )
+
     plaintext = generate_setup_code()
     code = SetupCode(
         tenant_id=tenant.id,
         code_hash=hash_setup_code(plaintext),
-        expires_at=_utc_now() + timedelta(days=ttl),
+        expires_at=now + timedelta(days=ttl),
         note=(body.note or "").strip() or None,
     )
     db.add(code)
@@ -568,7 +581,7 @@ async def create_setup_code(
         detail=f"tenant={tenant.id} ttl_days={ttl}",
     )
     await db.commit()
-    base = _code_out(code, _utc_now())
+    base = _code_out(code, now)
     return SetupCodeCreated(**base.model_dump(), code=plaintext)
 
 

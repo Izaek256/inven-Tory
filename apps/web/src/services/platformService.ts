@@ -27,6 +27,10 @@ export interface SetupCode {
   created_at: string;
 }
 
+export interface SetupCodeCreated extends SetupCode {
+  code: string;
+}
+
 export interface AuditLogEntry {
   id: number;
   admin_id: number;
@@ -64,8 +68,8 @@ export async function updateTenant(
 export async function issueSetupCode(
   tenantId: string,
   expiresInSeconds: number | null = null,
-): Promise<SetupCode> {
-  return api.post<SetupCode>(`/platform/tenants/${tenantId}/setup-codes`, {
+): Promise<SetupCodeCreated> {
+  return api.post<SetupCodeCreated>(`/platform/tenants/${tenantId}/setup-codes`, {
     expires_in_seconds: expiresInSeconds,
   });
 }
