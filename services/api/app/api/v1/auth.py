@@ -273,6 +273,17 @@ async def login(
         logger.warning("LOGIN_FAILURE reason=wrong_password username=%s", body.username)
         raise _unauthorized
 
+    if user.tenant_id:
+        from app.models.tenant import Tenant
+
+        tenant_active = await db.scalar(select(Tenant.is_active).where(Tenant.id == user.tenant_id))
+        if tenant_active is False:
+            logger.warning("LOGIN_FAILURE reason=tenant_disabled username=%s", body.username)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This company account has been disabled. Contact your administrator.",
+            )
+
     # 3. Resolve device_id — use default if omitted
     from app.models.store import Store
 
@@ -351,8 +362,9 @@ async def login(
         role=user.role,
         device_id=device.id,
         tenant_id=user.tenant_id,
+        token_version=user.token_version,
     )
-    refresh_token = create_refresh_token(user_id=str(user.id))
+    refresh_token = create_refresh_token(user_id=str(user.id), token_version=user.token_version)
 
     rate_limiter.clear(user_key)
     logger.info("LOGIN_SUCCESS user_id=%s device_id=%s role=%s", user.id, device.id, user.role)
@@ -434,6 +446,18 @@ async def refresh_token(
         logger.warning("REFRESH_FAILURE reason=user_inactive_or_missing user_id=%s", user_id)
         raise _invalid
 
+    if payload.get("ver", 0) != user.token_version:
+        logger.warning("REFRESH_FAILURE reason=revoked_token user_id=%s", user_id)
+        raise _invalid
+
+    if user.tenant_id:
+        from app.models.tenant import Tenant
+
+        tenant_active = await db.scalar(select(Tenant.is_active).where(Tenant.id == user.tenant_id))
+        if tenant_active is False:
+            logger.warning("REFRESH_FAILURE reason=tenant_disabled user_id=%s", user_id)
+            raise _invalid
+
     # Issue a device-less access token (device verification happens at next login)
     # We embed a sentinel device_id so the claim structure is consistent; the
     # subsequent login will re-embed the real device_id.
@@ -442,6 +466,7 @@ async def refresh_token(
         role=user.role,
         device_id="REFRESH_NO_DEVICE",
         tenant_id=user.tenant_id,
+        token_version=user.token_version,
     )
 
     logger.info("REFRESH_SUCCESS user_id=%s", user.id)
@@ -464,18 +489,18 @@ async def refresh_token(
     status_code=status.HTTP_200_OK,
 )
 async def logout(
+    db: AsyncSession = Depends(get_db),  # noqa: B008
     current_user: User = Depends(get_current_user),  # noqa: B008
 ) -> LogoutResponse:
-    """
-    Stateless logout — the server does not maintain a token blacklist.
-    The client is responsible for discarding its cached tokens.
+    """Revoke every outstanding token for this user.
 
-    This endpoint exists so clients can signal intent (audit log hook), and to
-    provide a consistent API surface. True token revocation is handled by:
-      a) access token expiry (60 min by default)
-      b) device revocation (Section 15.1) which rejects all tokens for that device
+    Bumping ``token_version`` invalidates all access and refresh tokens the
+    user holds (all devices), which is the safe default for an explicit logout.
     """
-    logger.info("LOGOUT user_id=%s", current_user.id)
+    current_user.token_version = (current_user.token_version or 0) + 1
+    db.add(current_user)
+    await db.flush()
+    logger.info("LOGOUT user_id=%s token_version=%s", current_user.id, current_user.token_version)
     return LogoutResponse(message="Logged out. Discard your local tokens.")
 
 
@@ -548,10 +573,12 @@ async def change_password(
             detail="New password must differ from the current password.",
         )
 
-    # Update password using bcrypt
+    # Update password using bcrypt and revoke every existing token.
     current_user.hashed_password = hash_password(body.new_password)
+    current_user.token_version = (current_user.token_version or 0) + 1
     db.add(current_user)
     await db.flush()
+    await db.commit()
 
     logger.info("PASSWORD_CHANGED user_id=%s", current_user.id)
 

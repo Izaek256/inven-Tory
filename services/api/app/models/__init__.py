@@ -4,6 +4,7 @@ from app.models.audit_event import AuditEvent
 from app.models.day_book import DayBook, DayBookEntry
 from app.models.device import Device
 from app.models.inventory_transaction import InventoryTransaction
+from app.models.platform_admin import PlatformAdmin, PlatformAuditLog
 from app.models.product import Product
 from app.models.setup_code import SetupCode
 from app.models.stock_balance import StockBalance
@@ -19,6 +20,8 @@ __all__ = [
     "DayBookEntry",
     "Device",
     "InventoryTransaction",
+    "PlatformAdmin",
+    "PlatformAuditLog",
     "Product",
     "SetupCode",
     "StockBalance",

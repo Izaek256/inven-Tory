@@ -17,6 +17,9 @@ def new_id() -> str:
     return str(uuid4())
 
 
+LEGACY_TENANT_ID = "00000000-0000-0000-0000-000000000001"
+
+
 class Tenant(Base):
     """A company. Every server row belongs to exactly one tenant."""
 

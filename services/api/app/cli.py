@@ -15,8 +15,10 @@ import click
 from sqlalchemy import select
 
 from app.core.config import settings
+from app.core.security import hash_password
 from app.core.setup_codes import generate_setup_code, hash_setup_code
 from app.db import get_session_factory
+from app.models.platform_admin import PlatformAdmin
 from app.models.setup_code import SetupCode
 from app.models.tenant import Tenant
 
@@ -85,6 +87,39 @@ def setup_code_issue(tenant_id: str, note: str | None) -> None:
             click.echo(f"setup_code={code}")
             click.echo(f"tenant_id={tenant.id}")
             click.echo(f"expires_at={expires_at.isoformat()}")
+
+    asyncio.run(_run())
+
+
+@cli.command("platform-admin-create")
+@click.option("--username", required=True, help="Platform admin login name.")
+@click.option("--email", required=True, help="Platform admin email.")
+@click.option("--full-name", default=None, help="Display name.")
+@click.option("--password", prompt=True, hide_input=True, confirmation_prompt=True)
+def platform_admin_create(username: str, email: str, full_name: str | None, password: str) -> None:
+    """Bootstrap the first platform admin (one-time; use the UI afterwards)."""
+
+    async def _run() -> None:
+        if len(password) < 12:
+            raise click.ClickException("Password must be at least 12 characters.")
+        async with get_session_factory()() as db:
+            exists = await db.scalar(
+                select(PlatformAdmin.id).where(PlatformAdmin.username == username.strip())
+            )
+            if exists:
+                raise click.ClickException(f"Platform admin already exists: {username}")
+            admin = PlatformAdmin(
+                username=username.strip(),
+                email=email.strip(),
+                full_name=(full_name or "").strip() or None,
+                hashed_password=hash_password(password),
+                is_active=True,
+            )
+            db.add(admin)
+            await db.commit()
+            click.echo(f"platform_admin_id={admin.id}")
+            click.echo(f"username={admin.username}")
+            click.echo("Sign in at /platform with this account.")
 
     asyncio.run(_run())
 

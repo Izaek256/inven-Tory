@@ -73,6 +73,8 @@ async def claim_tenant(
             status_code=status.HTTP_409_CONFLICT,
             detail="This setup code has already been used.",
         )
+    if code.revoked_at is not None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_INVALID_CODE)
     expires_at = code.expires_at
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=UTC)

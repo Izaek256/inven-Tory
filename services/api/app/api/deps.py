@@ -59,6 +59,7 @@ async def get_current_user(
     user: User | None = None
     device_id: str | None = None
     token_tenant_id: str | None = None
+    token_version: int | None = None
 
     # --- Try our custom JWT first ---
     try:
@@ -70,6 +71,7 @@ async def get_current_user(
             user = result.scalars().first()
             device_id = payload.get("device_id")
             token_tenant_id = payload.get("tenant_id")
+            token_version = payload.get("ver", 0)
     except (JWTError, ValueError, AttributeError):
         user = None
 
@@ -80,6 +82,26 @@ async def get_current_user(
             detail="Could not validate credentials",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    if token_version is not None and token_version != user.token_version:
+        logger.warning("AUTH_FAILURE revoked_token_version user_id=%s", user.id)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    # A disabled tenant cannot log in or sync.
+    if user.tenant_id:
+        from app.models.tenant import Tenant
+
+        tenant_active = await db.scalar(select(Tenant.is_active).where(Tenant.id == user.tenant_id))
+        if tenant_active is False:
+            logger.warning("AUTH_FAILURE tenant_disabled user_id=%s", user.id)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This company account has been disabled. Contact your administrator.",
+            )
 
     # A token minted for one tenant can never act as another tenant's user.
     if token_tenant_id and user.tenant_id and token_tenant_id != user.tenant_id:

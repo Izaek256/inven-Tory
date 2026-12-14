@@ -32,6 +32,7 @@ class SetupCode(Base):
         Integer, ForeignKey("users.id"), nullable=True
     )
     note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utc_now, nullable=False
     )

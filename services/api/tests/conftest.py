@@ -37,6 +37,7 @@ from app.models.audit_event import AuditEvent  # noqa: F401 — registers with B
 from app.models.day_book import DayBook, DayBookEntry  # noqa: F401
 from app.models.device import Device
 from app.models.inventory_transaction import InventoryTransaction  # noqa: F401
+from app.models.platform_admin import PlatformAdmin, PlatformAuditLog  # noqa: F401
 from app.models.product import Product  # noqa: F401
 from app.models.setup_code import SetupCode  # noqa: F401
 from app.models.stock_balance import StockBalance  # noqa: F401
