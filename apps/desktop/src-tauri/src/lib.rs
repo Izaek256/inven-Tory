@@ -1467,16 +1467,26 @@ pub fn get_restore_progress() -> Result<RestoreProgress, String> {
 }
 
 #[tauri::command]
-pub fn cancel_restore() -> Result<(), String> {
-    // Reset restore progress to idle state
-    set_restore_progress("idle", "Restore cancelled", 0, false, false, false);
-
+pub fn cancel_restore() -> Result<i32, String> {
     // Get database path and open connection
     let db_path = get_db_path();
     let mut conn = match rusqlite::Connection::open(&db_path) {
         Ok(c) => c,
         Err(e) => return Err(format!("Failed to open database: {}", e)),
     };
+
+    // Count pending outbox events before deleting
+    let pending_count: i32 = conn
+        .query_row("SELECT COUNT(*) FROM outbox_events WHERE status = 'PENDING'", [], |row| row.get(0))
+        .unwrap_or(0);
+
+    // If there are pending events, return the count for UI confirmation
+    if pending_count > 0 {
+        return Ok(pending_count);
+    }
+
+    // Reset restore progress to idle state
+    set_restore_progress("idle", "Restore cancelled", 0, false, false, false);
 
     // Start a transaction for rollback
     let tx = match conn.transaction() {
@@ -1523,7 +1533,7 @@ pub fn cancel_restore() -> Result<(), String> {
         return Err(format!("Failed to commit rollback transaction: {}", e));
     }
 
-    Ok(())
+    Ok(0)
 }
 
 // Restore data application commands

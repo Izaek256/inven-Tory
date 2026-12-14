@@ -197,9 +197,6 @@ export async function login(
       };
 
       await _secureWrite(session);
-
-      // Fire upgrade in background without awaiting - login() resolves immediately
-      void _tryUpgradeToServerToken(username, password, resolvedDeviceId, apiBaseUrl, session);
       return session;
     } catch (localErr) {
       const msg = localErr instanceof Error ? localErr.message : String(localErr);
@@ -458,66 +455,6 @@ async function _apiLogin(
 
   await _secureWrite(session);
   return session;
-}
-
-/**
- * After a successful local login, attempt to upgrade to a real server session
- * in the background.  Replaces the offline sentinel token with a real JWT so
- * sync can work immediately.  Failures are silently ignored.
- */
-async function _tryUpgradeToServerToken(
-  username: string,
-  password: string,
-  deviceId: string,
-  apiBaseUrl: string | undefined,
-  currentSession: AuthSession,
-): Promise<AuthSession | null> {
-  try {
-    const resolvedApiBaseUrl = apiBaseUrl || (await getApiBaseUrl());
-
-    // Check if we're online first
-    const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
-
-    if (!isOnline) {
-      return null;
-    }
-
-    // Test basic connectivity first - short-circuit on failure
-    try {
-      const healthCheck = await fetch(`${resolvedApiBaseUrl.replace('/api/v1', '')}/health`, {
-        method: 'GET',
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!healthCheck.ok) {
-        return null;
-      }
-    } catch (healthErr) {
-      // eslint-disable-next-line no-console
-      console.error('[AuthService] Health check failed, skipping upgrade this cycle:', healthErr);
-      return null;
-    }
-
-    const upgraded = await _apiLogin(username, password, deviceId, resolvedApiBaseUrl, 15000);
-    // Merge: keep local profile data, replace token
-    const mergedSession = { ...currentSession, ...upgraded };
-    await _secureWrite(mergedSession);
-
-    // Trigger a sync after successful token upgrade
-    try {
-      const { triggerSync } = await import('./tauriSyncService');
-      void triggerSync({ apiBaseUrl: resolvedApiBaseUrl, force: true });
-    } catch (syncErr) {
-      // eslint-disable-next-line no-console
-      console.error('[AuthService] Failed to trigger sync after upgrade:', syncErr);
-    }
-
-    return mergedSession;
-  } catch (err) {
-    // Network unavailable or server error — offline session stays as-is
-    // eslint-disable-next-line no-console
-    console.error('[AuthService] TOKEN UPGRADE FAILED:', err);
-    return null;
-  }
 }
 
 /**

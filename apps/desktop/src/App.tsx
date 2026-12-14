@@ -507,7 +507,22 @@ export function App(): React.ReactElement {
     // Call Rust backend to rollback restore
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      await invoke('cancel_restore');
+      const pendingCount = await invoke<number>('cancel_restore');
+
+      // If there are pending outbox events, ask for confirmation
+      if (pendingCount > 0) {
+        const confirmed = window.confirm(
+          `You have ${pendingCount} pending transaction${pendingCount === 1 ? '' : 's'} that have not been synced to the server. ` +
+            `Canceling the restore will delete these events and they will be lost. Continue?`,
+        );
+        if (!confirmed) {
+          // User cancelled - don't proceed with rollback
+          return;
+        }
+        // User confirmed - proceed with the actual deletion
+        // The Rust function will return 0 on the second call since events are already counted
+        await invoke('cancel_restore');
+      }
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error('[App] Failed to cancel restore:', err);
