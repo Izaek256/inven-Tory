@@ -123,8 +123,10 @@ async def list_transactions(
     transactions = result.scalars().all()
 
     # Get total count (DB-side COUNT — replaces the N+1 style fetch-all+len)
-    count_stmt = select(func.count()).select_from(InventoryTransaction).join(
-        Store, InventoryTransaction.store_id == Store.id
+    count_stmt = (
+        select(func.count())
+        .select_from(InventoryTransaction)
+        .join(Store, InventoryTransaction.store_id == Store.id)
     )
     # Tenant isolation: same filter as the main query
     count_stmt = count_stmt.where(

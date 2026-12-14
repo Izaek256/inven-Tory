@@ -228,7 +228,9 @@ async def test_T3_read_endpoints_only_see_own_tenant(
     )
     db_session.add(admin_user)
     await db_session.commit()
-    admin_token = create_access_token(str(admin_user.id), admin_user.role, mine["device"].id, mine["tenant"].id)
+    admin_token = create_access_token(
+        str(admin_user.id), admin_user.role, mine["device"].id, mine["tenant"].id
+    )
     admin_headers = {"Authorization": f"Bearer {admin_token}"}
 
     users = client.get("/api/v1/users", headers=admin_headers)

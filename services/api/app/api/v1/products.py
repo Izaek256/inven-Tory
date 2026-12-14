@@ -302,7 +302,9 @@ async def get_search_index(
         if int(changed_product_count) + len(changed_balance_ids) <= DELTA_MAX:
             is_delta = True
             effective_tenant_id = _user.tenant_id or LEGACY_TENANT_ID
-            tenant_filter = (Product.tenant_id == effective_tenant_id) | (Product.tenant_id.is_(None))
+            tenant_filter = (Product.tenant_id == effective_tenant_id) | (
+                Product.tenant_id.is_(None)
+            )
             if changed_balance_ids:
                 products_stmt = select(Product).where(
                     and_(
@@ -968,8 +970,10 @@ async def search_products(
             .limit(limit)
             .offset(offset)
         )
-        count_stmt = select(func.count()).select_from(Product).where(
-            (Product.tenant_id == effective_tenant_id) | (Product.tenant_id.is_(None))
+        count_stmt = (
+            select(func.count())
+            .select_from(Product)
+            .where((Product.tenant_id == effective_tenant_id) | (Product.tenant_id.is_(None)))
         )
         total = (await db.execute(count_stmt)).scalar_one()
 

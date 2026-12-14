@@ -352,7 +352,9 @@ async def test_change_password_wrong_current(client: TestClient, db_session: Asy
     assert resp.status_code == 400
 
 
-async def test_change_password_revokes_refresh_token(client: TestClient, db_session: AsyncSession) -> None:
+async def test_change_password_revokes_refresh_token(
+    client: TestClient, db_session: AsyncSession
+) -> None:
     """Password change bumps token_version, so the old refresh token no longer works."""
     _s, _u, device = await _seed(
         db_session, store_code="E03", username="chg_rev", password="oldpass123"
@@ -395,9 +397,7 @@ async def test_logout_success(client: TestClient, db_session: AsyncSession) -> N
 
 async def test_logout_revokes_refresh_token(client: TestClient, db_session: AsyncSession) -> None:
     """Logout bumps token_version, so the old refresh token no longer works."""
-    _s, _u, device = await _seed(
-        db_session, store_code="F02", username="logout_rev", password="pw"
-    )
+    _s, _u, device = await _seed(db_session, store_code="F02", username="logout_rev", password="pw")
     # Login to get tokens
     login_resp = client.post(
         LOGIN_URL, json={"username": "logout_rev", "password": "pw", "device_id": device.id}

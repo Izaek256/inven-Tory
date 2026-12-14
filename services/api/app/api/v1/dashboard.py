@@ -324,7 +324,9 @@ async def dashboard_metrics(
     if store_id:
         # Verify the store belongs to the user's tenant
         store = await db.get(Store, store_id)
-        if store is None or (store.tenant_id is not None and store.tenant_id != effective_tenant_id):
+        if store is None or (
+            store.tenant_id is not None and store.tenant_id != effective_tenant_id
+        ):
             # For backwards compatibility with tests that don't set tenant_id, return empty metrics
             return DashboardMetricsResponse(
                 total_products=0,

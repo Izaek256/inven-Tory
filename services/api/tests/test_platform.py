@@ -32,9 +32,7 @@ async def _admin(db: AsyncSession, username: str = "root", password: str = "plat
 
 
 def _login(client: TestClient, username: str = "root", password: str = "platformpass1"):
-    return client.post(
-        f"{PLATFORM}/auth/login", json={"username": username, "password": password}
-    )
+    return client.post(f"{PLATFORM}/auth/login", json={"username": username, "password": password})
 
 
 def _headers(client: TestClient) -> dict[str, str]:
@@ -89,7 +87,9 @@ async def test_B_platform_token_cannot_access_tenant_routes(
 
 
 @pytest.mark.asyncio
-async def test_B_platform_login_is_rate_limited(client: TestClient, db_session: AsyncSession) -> None:
+async def test_B_platform_login_is_rate_limited(
+    client: TestClient, db_session: AsyncSession
+) -> None:
     await _admin(db_session)
     for _ in range(6):
         resp = _login(client, password="wrong-password")
@@ -165,8 +165,14 @@ async def test_B_create_tenant_issue_code_and_audit(
     assert "setup_code.revoked" in actions
 
     stored = (
-        await db_session.execute(select(PlatformAuditLog).where(PlatformAuditLog.action == "platform.login"))
-    ).scalars().all()
+        (
+            await db_session.execute(
+                select(PlatformAuditLog).where(PlatformAuditLog.action == "platform.login")
+            )
+        )
+        .scalars()
+        .all()
+    )
     assert stored
 
 
