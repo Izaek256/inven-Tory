@@ -80,5 +80,5 @@ export async function revokeSetupCode(codeId: string): Promise<void> {
 
 export async function getAuditLog(limit = 100, offset = 0): Promise<AuditLogEntry[]> {
   const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
-  return api.get<AuditLogEntry[]>(`/platform/audit-log?${params.toString()}`);
+  return api.get<AuditLogEntry[]>(`/platform/audit?${params.toString()}`);
 }

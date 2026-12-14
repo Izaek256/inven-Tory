@@ -41,7 +41,7 @@ function getBaseUrl(): string {
   return (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1').replace(/\/$/, '');
 }
 
-export function useLiveEvents(): UseLiveEventsResult {
+export function useLiveEvents(enabled: boolean = true): UseLiveEventsResult {
   const queryClient = useQueryClient();
   const { patchIndex } = useProductIndex();
   const [status, setStatus] = useState<LiveStatus>('reconnecting');
@@ -226,6 +226,11 @@ export function useLiveEvents(): UseLiveEventsResult {
 
   // Connect/disconnect on auth and visibility changes
   useEffect(() => {
+    if (!enabled) {
+      setStatus('offline');
+      return;
+    }
+
     const token = getToken();
     if (!token) {
       setStatus('offline');

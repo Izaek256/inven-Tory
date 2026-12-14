@@ -319,10 +319,12 @@ function AppShell(): React.ReactElement {
     });
   }, [qc]);
 
+  const { status: liveStatus, lastUpdatedAt } = useLiveEvents(!isPlatformAdmin);
+
   const meQuery = useQuery({
     queryKey: ['me'],
     queryFn: fetchMe,
-    enabled: isAuthenticated,
+    enabled: isAuthenticated && !isPlatformAdmin,
     staleTime: 5 * 60_000,
     retry: false,
   });
@@ -331,7 +333,7 @@ function AppShell(): React.ReactElement {
   const storesQuery = useQuery({
     queryKey: ['listStores'],
     queryFn: () => listStores(),
-    enabled: isAuthenticated,
+    enabled: isAuthenticated && !isPlatformAdmin,
     staleTime: 60_000,
   });
   const storeIds = useMemo<string[]>(
@@ -400,8 +402,6 @@ function AppShell(): React.ReactElement {
     window.addEventListener('keydown', handleKeyDown);
     return (): void => window.removeEventListener('keydown', handleKeyDown);
   }, [isAuthenticated]);
-
-  const { status: liveStatus, lastUpdatedAt } = useLiveEvents();
 
   // Platform admin mode: separate login and dashboard
   if (isPlatformAdmin) {
