@@ -5,7 +5,8 @@
  */
 
 import React, { useState } from 'react';
-import { Shield, Lock, AlertCircle } from 'lucide-react';
+import { Shield, AlertCircle } from 'lucide-react';
+import { Button, TextInput } from '@invenTory/ui';
 import { platformLogin } from '../services/platformService';
 import { setToken } from '../services/apiClient';
 
@@ -36,65 +37,57 @@ export function PlatformLoginView({
   };
 
   return (
-    <div className="login-container login-container--platform">
-      <div className="login-card login-card--platform">
-        <div className="login-header">
-          <div className="login-logo login-logo--platform">
+    <div className="web-login-wrap web-login-wrap--platform">
+      <div className="web-login-card">
+        <div className="web-login-brand">
+          <div className="brand-icon brand-icon--platform">
             <Shield size={32} />
           </div>
-          <h1 className="login-title">Platform Admin</h1>
-          <p className="login-subtitle">Manage tenants and setup codes</p>
+          <div>
+            <h1 className="web-login-title">Platform Admin</h1>
+            <p className="web-login-subtitle">Manage tenants and setup codes</p>
+          </div>
         </div>
 
-        <form className="login-form" onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} className="web-login-form" noValidate>
+          <TextInput
+            label="Username"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            autoComplete="username"
+            required
+            disabled={loading}
+          />
+          <TextInput
+            label="Password"
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="current-password"
+            required
+            disabled={loading}
+          />
+
           {error && (
-            <div className="login-error">
-              <AlertCircle size={16} />
+            <div className="it-toast it-toast--error" role="alert">
+              <AlertCircle size={15} aria-hidden="true" />
               <span>{error}</span>
             </div>
           )}
 
-          <div className="login-field">
-            <label htmlFor="platform-username">Username</label>
-            <div className="login-input-wrap">
-              <Lock size={16} className="login-input-icon" />
-              <input
-                id="platform-username"
-                type="text"
-                className="login-input"
-                placeholder="Platform admin username"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                autoComplete="username"
-                required
-              />
-            </div>
-          </div>
-
-          <div className="login-field">
-            <label htmlFor="platform-password">Password</label>
-            <div className="login-input-wrap">
-              <Lock size={16} className="login-input-icon" />
-              <input
-                id="platform-password"
-                type="password"
-                className="login-input"
-                placeholder="Password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete="current-password"
-                required
-              />
-            </div>
-          </div>
-
-          <button type="submit" className="login-btn login-btn--platform" disabled={loading}>
-            {loading ? 'Signing in…' : 'Sign in to Platform Admin'}
-          </button>
+          <Button
+            variant="primary"
+            size="lg"
+            type="submit"
+            loading={loading}
+            style={{ width: '100%' }}
+          >
+            Sign in to Platform Admin
+          </Button>
         </form>
 
-        <div className="login-footer">
-          <a href="/#tenant-login" className="login-link">
+        <div className="web-login-footer">
+          <a href="/#tenant-login" className="web-login-link">
             ← Back to tenant login
           </a>
         </div>

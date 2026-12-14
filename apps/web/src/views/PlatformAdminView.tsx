@@ -11,7 +11,6 @@ import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Plus,
-  Search,
   ChevronRight,
   Trash2,
   Check,
@@ -22,6 +21,7 @@ import {
   Key,
   History,
 } from 'lucide-react';
+import { Button, TextInput, Card, Modal, EmptyState, Badge } from '@invenTory/ui';
 import {
   listTenants,
   createTenant,
@@ -113,68 +113,77 @@ export function PlatformAdminView({ onLogout }: { onLogout: () => void }): React
           <span>Platform Admin</span>
         </div>
         <div className="platform-admin-nav">
-          <button
-            className={`platform-nav-btn ${currentView === 'tenants' ? 'active' : ''}`}
+          <Button
+            variant={currentView === 'tenants' ? 'primary' : 'ghost'}
+            size="sm"
             onClick={() => setCurrentView('tenants')}
           >
             <Building2 size={16} />
             Tenants
-          </button>
-          <button
-            className={`platform-nav-btn ${currentView === 'audit' ? 'active' : ''}`}
+          </Button>
+          <Button
+            variant={currentView === 'audit' ? 'primary' : 'ghost'}
+            size="sm"
             onClick={() => setCurrentView('audit')}
           >
             <History size={16} />
             Audit Log
-          </button>
+          </Button>
         </div>
-        <button className="platform-logout-btn" onClick={onLogout}>
+        <Button variant="ghost" size="sm" onClick={onLogout}>
           Sign out
-        </button>
+        </Button>
       </header>
 
       <main className="platform-admin-main">
         {currentView === 'tenants' ? (
-          <div className="platform-section">
+          <Card>
             <div className="platform-section-header">
               <h2>Tenants</h2>
               <div className="platform-section-actions">
-                <div className="platform-search">
-                  <Search size={16} />
-                  <input
-                    placeholder="Search tenants…"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                  />
-                </div>
-                <button
-                  className="platform-btn platform-btn--primary"
-                  onClick={() => setShowCreateModal(true)}
-                >
+                <TextInput
+                  placeholder="Search tenants…"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  style={{ width: '240px' }}
+                />
+                <Button variant="primary" size="sm" onClick={() => setShowCreateModal(true)}>
                   <Plus size={16} />
                   New Tenant
-                </button>
+                </Button>
               </div>
             </div>
 
             {tenantsQuery.isLoading ? (
-              <div className="platform-loading">Loading tenants…</div>
+              <EmptyState heading="Loading tenants…" variant="loading" />
             ) : tenantsQuery.error ? (
-              <div className="platform-error">
-                {tenantsQuery.error instanceof Error
-                  ? tenantsQuery.error.message
-                  : 'Failed to load tenants'}
-                <button onClick={() => tenantsQuery.refetch()}>
-                  <RefreshCw size={14} />
-                  Retry
-                </button>
-              </div>
+              <EmptyState
+                heading="Failed to load tenants"
+                body={
+                  tenantsQuery.error instanceof Error ? tenantsQuery.error.message : 'Unknown error'
+                }
+                variant="error"
+                action={
+                  <Button variant="secondary" onClick={() => tenantsQuery.refetch()}>
+                    <RefreshCw size={14} />
+                    Retry
+                  </Button>
+                }
+              />
             ) : filteredTenants.length === 0 ? (
-              <div className="platform-empty">
-                {searchQuery
-                  ? 'No tenants match your search.'
-                  : 'No tenants yet. Create one to get started.'}
-              </div>
+              <EmptyState
+                heading={searchQuery ? 'No tenants match your search' : 'No tenants yet'}
+                body={searchQuery ? '' : 'Create a tenant to get started'}
+                action={
+                  !searchQuery && (
+                    <Button variant="primary" onClick={() => setShowCreateModal(true)}>
+                      <Plus size={16} />
+                      Create Tenant
+                    </Button>
+                  )
+                }
+                variant={searchQuery ? 'search' : 'default'}
+              />
             ) : (
               <div className="platform-list">
                 {filteredTenants.map((tenant) => (
@@ -190,17 +199,15 @@ export function PlatformAdminView({ onLogout }: { onLogout: () => void }): React
                       <div className="platform-item-content">
                         <div className="platform-item-title">{tenant.name}</div>
                         <div className="platform-item-meta">
-                          <span
-                            className={`platform-status ${tenant.is_active ? 'active' : 'inactive'}`}
-                          >
-                            {tenant.is_active ? 'Active' : 'Disabled'}
-                          </span>
+                          <Badge status={tenant.is_active ? 'ACTIVE' : 'INACTIVE'} />
                           <span className="platform-item-id">{tenant.id.slice(0, 8)}…</span>
                         </div>
                       </div>
                     </div>
-                    <button
-                      className="platform-item-action"
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      iconOnly
                       onClick={(e) => {
                         e.stopPropagation();
                         handleToggleTenantActive(tenant);
@@ -208,35 +215,36 @@ export function PlatformAdminView({ onLogout }: { onLogout: () => void }): React
                       title={tenant.is_active ? 'Disable tenant' : 'Enable tenant'}
                     >
                       {tenant.is_active ? <X size={16} /> : <Check size={16} />}
-                    </button>
+                    </Button>
                   </div>
                 ))}
               </div>
             )}
-          </div>
+          </Card>
         ) : (
-          <div className="platform-section">
+          <Card>
             <div className="platform-section-header">
               <h2>Audit Log</h2>
-              <button
-                className="platform-btn platform-btn--secondary"
-                onClick={() => auditLogQuery.refetch()}
-              >
+              <Button variant="secondary" size="sm" onClick={() => auditLogQuery.refetch()}>
                 <RefreshCw size={16} />
                 Refresh
-              </button>
+              </Button>
             </div>
 
             {auditLogQuery.isLoading ? (
-              <div className="platform-loading">Loading audit log…</div>
+              <EmptyState heading="Loading audit log…" variant="loading" />
             ) : auditLogQuery.error ? (
-              <div className="platform-error">
-                {auditLogQuery.error instanceof Error
-                  ? auditLogQuery.error.message
-                  : 'Failed to load audit log'}
-              </div>
+              <EmptyState
+                heading="Failed to load audit log"
+                body={
+                  auditLogQuery.error instanceof Error
+                    ? auditLogQuery.error.message
+                    : 'Unknown error'
+                }
+                variant="error"
+              />
             ) : auditLogQuery.data?.length === 0 ? (
-              <div className="platform-empty">No audit entries yet.</div>
+              <EmptyState heading="No audit entries yet" variant="default" />
             ) : (
               <div className="platform-audit-list">
                 {auditLogQuery.data?.map((entry) => (
@@ -250,46 +258,39 @@ export function PlatformAdminView({ onLogout }: { onLogout: () => void }): React
                 ))}
               </div>
             )}
-          </div>
+          </Card>
         )}
       </main>
 
-      {showCreateModal && (
-        <div className="platform-modal-overlay" onClick={() => setShowCreateModal(false)}>
-          <div className="platform-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="platform-modal-header">
-              <h3>Create New Tenant</h3>
-              <button onClick={() => setShowCreateModal(false)}>
-                <X size={18} />
-              </button>
-            </div>
-            <form className="platform-modal-form" onSubmit={handleCreateTenant}>
-              <div className="platform-form-field">
-                <label>Tenant Name</label>
-                <input
-                  type="text"
-                  placeholder="e.g., Acme Corporation"
-                  value={newTenantName}
-                  onChange={(e) => setNewTenantName(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="platform-modal-actions">
-                <button type="button" onClick={() => setShowCreateModal(false)}>
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="platform-btn platform-btn--primary"
-                  disabled={createTenantMutation.isPending}
-                >
-                  {createTenantMutation.isPending ? 'Creating…' : 'Create Tenant'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <Modal
+        isOpen={showCreateModal}
+        onClose={() => setShowCreateModal(false)}
+        title="Create New Tenant"
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setShowCreateModal(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              onClick={handleCreateTenant}
+              disabled={createTenantMutation.isPending}
+              loading={createTenantMutation.isPending}
+            >
+              Create Tenant
+            </Button>
+          </>
+        }
+      >
+        <TextInput
+          label="Tenant Name"
+          placeholder="e.g., Acme Corporation"
+          value={newTenantName}
+          onChange={(e) => setNewTenantName(e.target.value)}
+          required
+        />
+      </Modal>
     </div>
   );
 }
@@ -337,10 +338,10 @@ function TenantDetailView({
   return (
     <div className="platform-admin">
       <header className="platform-admin-header">
-        <button className="platform-back-btn" onClick={onBack}>
+        <Button variant="ghost" size="sm" onClick={onBack}>
           <ChevronRight size={20} />
           Back to Tenants
-        </button>
+        </Button>
         <div className="platform-admin-brand">
           <Building2 size={20} />
           <span>{tenant.name}</span>
@@ -348,19 +349,18 @@ function TenantDetailView({
       </header>
 
       <main className="platform-admin-main">
-        <div className="platform-section">
+        <Card>
           <div className="platform-section-header">
             <h2>Tenant Details</h2>
             <div className="platform-section-actions">
-              <span className={`platform-status ${tenant.is_active ? 'active' : 'inactive'}`}>
-                {tenant.is_active ? 'Active' : 'Disabled'}
-              </span>
-              <button
-                className="platform-btn platform-btn--secondary"
+              <Badge status={tenant.is_active ? 'ACTIVE' : 'INACTIVE'} />
+              <Button
+                variant="secondary"
+                size="sm"
                 onClick={() => onTenantUpdate({ is_active: !tenant.is_active })}
               >
                 {tenant.is_active ? 'Disable' : 'Enable'}
-              </button>
+              </Button>
             </div>
           </div>
 
@@ -371,8 +371,7 @@ function TenantDetailView({
             </div>
             <div className="platform-detail-item">
               <label>Name</label>
-              <input
-                type="text"
+              <TextInput
                 value={tenant.name}
                 onChange={(e) => onTenantUpdate({ name: e.target.value })}
                 onBlur={(e) => onTenantUpdate({ name: e.target.value })}
@@ -387,24 +386,21 @@ function TenantDetailView({
               <span>{new Date(tenant.updated_at).toLocaleString()}</span>
             </div>
           </div>
-        </div>
+        </Card>
 
-        <div className="platform-section">
+        <Card>
           <div className="platform-section-header">
             <h2>Setup Codes</h2>
-            <button
-              className="platform-btn platform-btn--primary"
-              onClick={() => setShowIssueModal(true)}
-            >
+            <Button variant="primary" size="sm" onClick={() => setShowIssueModal(true)}>
               <Key size={16} />
               Issue Setup Code
-            </button>
+            </Button>
           </div>
 
           {setupCodesQuery.isLoading ? (
-            <div className="platform-loading">Loading setup codes…</div>
+            <EmptyState heading="Loading setup codes…" variant="loading" />
           ) : setupCodesQuery.data?.length === 0 ? (
-            <div className="platform-empty">No setup codes issued yet.</div>
+            <EmptyState heading="No setup codes issued yet" variant="default" />
           ) : (
             <div className="platform-list">
               {setupCodesQuery.data?.map((code) => (
@@ -417,11 +413,11 @@ function TenantDetailView({
                       <div className="platform-item-title">{code.id.slice(0, 8)}…</div>
                       <div className="platform-item-meta">
                         {code.revoked_at ? (
-                          <span className="platform-status revoked">Revoked</span>
+                          <Badge status="INACTIVE" label="Revoked" />
                         ) : code.expires_at && new Date(code.expires_at) < new Date() ? (
-                          <span className="platform-status expired">Expired</span>
+                          <Badge status="INACTIVE" label="Expired" />
                         ) : (
-                          <span className="platform-status active">Active</span>
+                          <Badge status="ACTIVE" />
                         )}
                         <span className="platform-item-time">
                           Created {new Date(code.created_at).toLocaleString()}
@@ -430,57 +426,53 @@ function TenantDetailView({
                     </div>
                   </div>
                   {!code.revoked_at && (
-                    <button
-                      className="platform-item-action platform-item-action--danger"
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      iconOnly
                       onClick={() => revokeCodeMutation.mutate(code.id)}
                       title="Revoke code"
                     >
                       <Trash2 size={16} />
-                    </button>
+                    </Button>
                   )}
                 </div>
               ))}
             </div>
           )}
-        </div>
+        </Card>
       </main>
 
-      {showIssueModal && (
-        <div className="platform-modal-overlay" onClick={() => setShowIssueModal(false)}>
-          <div className="platform-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="platform-modal-header">
-              <h3>Issue Setup Code</h3>
-              <button onClick={() => setShowIssueModal(false)}>
-                <X size={18} />
-              </button>
-            </div>
-            <form className="platform-modal-form" onSubmit={handleIssueCode}>
-              <div className="platform-form-field">
-                <label>Expires In (seconds, leave empty for no expiry)</label>
-                <input
-                  type="number"
-                  placeholder="e.g., 86400 for 24 hours"
-                  value={expiresIn ?? ''}
-                  onChange={(e) => setExpiresIn(e.target.value ? Number(e.target.value) : null)}
-                  min="1"
-                />
-              </div>
-              <div className="platform-modal-actions">
-                <button type="button" onClick={() => setShowIssueModal(false)}>
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="platform-btn platform-btn--primary"
-                  disabled={issueCodeMutation.isPending}
-                >
-                  {issueCodeMutation.isPending ? 'Issuing…' : 'Issue Code'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <Modal
+        isOpen={showIssueModal}
+        onClose={() => setShowIssueModal(false)}
+        title="Issue Setup Code"
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setShowIssueModal(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              onClick={handleIssueCode}
+              disabled={issueCodeMutation.isPending}
+              loading={issueCodeMutation.isPending}
+            >
+              Issue Code
+            </Button>
+          </>
+        }
+      >
+        <TextInput
+          label="Expires In (seconds, leave empty for no expiry)"
+          type="number"
+          placeholder="e.g., 86400 for 24 hours"
+          value={expiresIn ?? ''}
+          onChange={(e) => setExpiresIn(e.target.value ? Number(e.target.value) : null)}
+          min="1"
+        />
+      </Modal>
     </div>
   );
 }

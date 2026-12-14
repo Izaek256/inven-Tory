@@ -586,6 +586,17 @@ body {
   text-decoration: underline;
 }
 
+/* Platform icon variant */
+.brand-icon--platform {
+  background-color: var(--teal-tint);
+  color: var(--teal);
+  border-radius: var(--it-r-md);
+  padding: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 /* ── Logout button ───────────────────────────────────────────────────────── */
 
 .web-logout-btn {
