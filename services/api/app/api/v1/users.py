@@ -217,11 +217,17 @@ async def deactivate_user(
     Deactivate a user (set is_active = false).
     Requires USER_ADMIN permission.
     """
+    effective_tenant_id = _user.tenant_id or LEGACY_TENANT_ID
     user = await db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    # Tenant isolation: a user can only deactivate users in their own tenant
+    if user.tenant_id is not None and user.tenant_id != effective_tenant_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
     user.is_active = False
+    # Bump token_version to revoke all outstanding tokens for this user
+    user.token_version = (user.token_version or 0) + 1
     await db.commit()
     await db.refresh(user)
 
