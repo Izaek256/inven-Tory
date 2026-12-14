@@ -139,6 +139,7 @@ async def register_device(
     # Create new device
     device = Device(
         id=str(uuid.uuid4()),
+        tenant_id=current_user.tenant_id,
         store_id=body.store_id,
         device_name=body.device_name,
         hardware_id=body.hardware_id,

@@ -211,7 +211,7 @@ async def create_store(
     request: CreateStoreRequest,
     response: Response,
     db: AsyncSession = Depends(get_db),  # noqa: B008
-    _user: User = Depends(require_permission(Permission.STORE_ADMIN)),  # noqa: B008
+    current_user: User = Depends(require_permission(Permission.STORE_ADMIN)),  # noqa: B008
 ) -> StoreListItem:
     """
     Create a new store with the given code, name, and optional address.
@@ -360,6 +360,7 @@ async def create_store(
 
     store = Store(
         id=store_id,
+        tenant_id=current_user.tenant_id,
         code=request.code,
         name=request.name,
         address=request.address,
@@ -378,6 +379,7 @@ async def create_store(
     for product in products:
         stock_balance = StockBalance(
             id=str(uuid.uuid4()),
+            tenant_id=current_user.tenant_id,
             store_id=store.id,
             product_id=product.id,
             stock_bucket="AVAILABLE",

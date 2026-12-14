@@ -154,6 +154,7 @@ async def start_prioritized_restore(
         user_id=str(current_user.id),
         role=current_user.role,
         device_id="RESTORE-CLIENT",
+        tenant_id=current_user.tenant_id,
     )
 
     now = datetime.now(UTC)
@@ -166,6 +167,7 @@ async def start_prioritized_restore(
             db.add(
                 Device(
                     id="RESTORE-CLIENT",
+                    tenant_id=current_user.tenant_id,
                     store_id=anchor_store_id,
                     device_name="Restore Client (temporary)",
                     is_active=True,

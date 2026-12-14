@@ -88,6 +88,8 @@ class TransactionPayload:
     batch_id: str | None = None
     client_sequence: int | None = None
     original_transaction_id: str | None = None
+    tenant_id: str | None = None
+    operator_ref: str | None = None
 
     def __post_init__(self) -> None:
         # Normalise user_id to int.  The API Pydantic schema already coerces,
@@ -740,6 +742,7 @@ async def _ingest_transaction_impl(
             # create new store with derived code
             auto_store = Store(
                 id=payload.store_id,
+                tenant_id=payload.tenant_id,
                 code=target_code,
                 name=f"Auto Store ({suffix[:30] or payload.store_id[:30]})",
                 is_active=True,
@@ -758,6 +761,7 @@ async def _ingest_transaction_impl(
             alias_code = f"{target_code[:12]}-{uuid.uuid4().hex[:8]}".upper()
             auto_store = Store(
                 id=payload.store_id,
+                tenant_id=payload.tenant_id,
                 code=alias_code,
                 name=f"Auto Store ({suffix[:30] or payload.store_id[:30]})",
                 is_active=True,
@@ -891,6 +895,8 @@ async def _ingest_transaction_impl(
         sync_status="ACCEPTED",
         server_accepted_at=now,
         original_transaction_id=payload.original_transaction_id,
+        tenant_id=payload.tenant_id,
+        operator_ref=payload.operator_ref,
     )
     db.add(tx_row)
     try:
@@ -914,6 +920,7 @@ async def _ingest_transaction_impl(
             product_id=payload.product_id,
             stock_bucket=payload.stock_bucket,
             delta=payload.quantity_delta,
+            tenant_id=payload.tenant_id,
         )
     except Exception:
         await _rb()
@@ -1220,6 +1227,7 @@ async def _upsert_stock_balance(
     product_id: str,
     stock_bucket: str,
     delta: int,
+    tenant_id: str | None = None,
 ) -> None:
     """
     Atomically increment (or create) the stock_balances row for
@@ -1245,6 +1253,7 @@ async def _upsert_stock_balance(
             stock_bucket=stock_bucket,
             quantity=delta,
             updated_at=now,
+            tenant_id=tenant_id,
         )
         stmt = stmt.on_conflict_do_update(
             index_elements=["store_id", "product_id", "stock_bucket"],
@@ -1263,6 +1272,7 @@ async def _upsert_stock_balance(
             stock_bucket=stock_bucket,
             quantity=delta,
             updated_at=now,
+            tenant_id=tenant_id,
         )
         stmt = stmt.on_conflict_do_update(
             constraint="uq_stock_balances_store_product_bucket",

@@ -23,6 +23,10 @@ class Transfer(Base):
     __tablename__ = "transfers"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+
+    tenant_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("tenants.id"), nullable=True, index=True
+    )
     source_store_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("stores.id"), nullable=False, index=True
     )

@@ -307,6 +307,7 @@ async def login(
 
         device = Device(
             id=raw_device_id,
+            tenant_id=user.tenant_id,
             store_id=anchor_store_id,
             device_name=f"Auto-registered ({raw_device_id[:24]})",
             is_active=True,

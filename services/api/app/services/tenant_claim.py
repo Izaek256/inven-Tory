@@ -138,6 +138,7 @@ async def claim_tenant(
 
     store = Store(
         id=sid,
+        tenant_id=tenant.id,
         code=code_upper,
         name=store_name.strip(),
         address=(store_address or "").strip() or None,
@@ -153,6 +154,7 @@ async def claim_tenant(
         db.add(
             Device(
                 id=web_device_id,
+                tenant_id=tenant.id,
                 store_id=sid,
                 device_name="Web Management Dashboard",
                 is_active=True,

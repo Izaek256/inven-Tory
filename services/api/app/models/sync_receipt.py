@@ -11,7 +11,7 @@ Section 17.2 push payload; SYNC-003, SYNC-004, SYNC-012.
 
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, DateTime, Index, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -34,6 +34,10 @@ class SyncReceipt(Base):
 
     # Use transaction_id as PK — one receipt per transaction, ever.
     transaction_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+
+    tenant_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("tenants.id"), nullable=True, index=True
+    )
 
     # Whether the transaction was actually written to the ledger.
     accepted: Mapped[bool] = mapped_column(Boolean, nullable=False)

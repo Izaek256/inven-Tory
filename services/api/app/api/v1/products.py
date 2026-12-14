@@ -482,7 +482,7 @@ async def list_products(
 async def create_product(
     request: CreateProductRequest,
     db: AsyncSession = Depends(get_db),  # noqa: B008
-    _user: User = Depends(require_permission(Permission.PRODUCT_ADMIN)),  # noqa: B008
+    current_user: User = Depends(require_permission(Permission.PRODUCT_ADMIN)),  # noqa: B008
 ) -> ProductListItem:
     """
     Create a new product with the given fields.
@@ -506,6 +506,7 @@ async def create_product(
 
     product = Product(
         id=str(uuid.uuid4()),
+        tenant_id=current_user.tenant_id,
         sku=sku,
         name=request.name,
         brand=request.brand,
