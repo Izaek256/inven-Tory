@@ -190,12 +190,17 @@ export const ServerSection: React.FC = () => {
               setFullName(user.full_name || '');
             }
 
-            // Get first store
+            // Get first store for reference, but don't auto-fill store code
+            // Setup code creates a NEW store on the server, so we need a unique code
             const stores = await getStores();
             if (stores && stores.length > 0) {
-              setStoreCode(stores[0].code);
+              // Auto-fill store name but generate a unique code for the server
               setStoreName(stores[0].name);
               setStoreAddress(stores[0].address || '');
+              // Generate a unique store code by appending timestamp suffix
+              const baseCode = stores[0].code;
+              const suffix = Date.now().toString(36).slice(-4).toUpperCase();
+              setStoreCode(`${baseCode}-${suffix}`);
             }
           }
         } catch (err) {
@@ -830,7 +835,8 @@ export const ServerSection: React.FC = () => {
                   />
                 </label>
                 <p style={{ margin: 0, fontSize: 11, color: 'var(--it-text-secondary)' }}>
-                  Your local data has been auto-filled. Edit if needed before linking.
+                  Your local data has been auto-filled. The store code is made unique for the server
+                  to avoid conflicts with your local store.
                 </p>
               </div>
             )}
