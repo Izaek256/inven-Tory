@@ -1,26 +1,32 @@
 {
-  email {$ACME_EMAIL}
+	email {$ACME_EMAIL:admin@example.com}
 }
 
-{$API_DOMAIN} {
-  encode gzip
+# Production API for the Rocky Linux VPS. Caddy terminates TLS and forwards
+# the real client IP so API rate limiting sees per-client addresses instead of
+# the Caddy container address.
+api.194-36-88-77.sslip.io {
+	encode gzip
 
-  header {
-    Strict-Transport-Security "max-age=31536000; includeSubDomains"
-    X-Content-Type-Options "nosniff"
-    X-Frame-Options "DENY"
-    Referrer-Policy "strict-origin-when-cross-origin"
-    -Server
-  }
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
 
-  # Disable response buffering for the SSE event stream so events reach
-  # the browser immediately without waiting for Caddy's buffer to fill.
-  @sse path /api/v1/events/stream
-  handle @sse {
-    reverse_proxy api:8000 {
-      flush_interval -1
-    }
-  }
+	# Disable response buffering for the SSE event stream so events reach
+	# the browser immediately without waiting for Caddy's buffer to fill.
+	@sse path /api/v1/events/stream
+	handle @sse {
+		reverse_proxy api:8000 {
+			flush_interval -1
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
 
-  reverse_proxy api:8000
+	reverse_proxy api:8000 {
+		header_up X-Forwarded-For {remote_host}
+	}
 }
