@@ -349,6 +349,62 @@ export async function loginToServer(
 }
 
 /**
+ * Claim a tenant account using a setup code and cache the resulting session.
+ *
+ * Used by the Settings › Sync & server linking flow when the user has a setup code
+ * instead of existing credentials. This calls the /claim endpoint to create the
+ * first account on the server.
+ */
+export async function claimWithSetupCode(
+  apiBaseUrl: string,
+  setupCode: string,
+  deviceId: string,
+  timeoutMs = 15000,
+): Promise<AuthSession> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let resp: Response;
+  try {
+    resp = await fetch(`${apiBaseUrl}/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ setup_code: setupCode, device_id: deviceId }),
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({ detail: resp.statusText }));
+    const detail = (body as { detail?: string }).detail ?? resp.statusText;
+    throw new Error(detail);
+  }
+
+  const data: TokenResponse = (await resp.json()) as TokenResponse;
+
+  const expiryDate = _parseTokenExpiry(data.access_token);
+  const expiresAt = expiryDate
+    ? expiryDate.toISOString()
+    : new Date(Date.now() + 3600_000).toISOString();
+
+  const session: AuthSession = {
+    access_token: data.access_token,
+    refresh_token: data.refresh_token,
+    user_id: data.user_id,
+    username: data.username,
+    full_name: data.full_name,
+    role: data.role,
+    assigned_store_id: data.assigned_store_id,
+    expires_at: expiresAt,
+    token_expired_offline: false,
+  };
+
+  await _secureWrite(session);
+  return session;
+}
+
+/**
  * Call the central API login endpoint and cache the resulting session.
  */
 async function _apiLogin(
