@@ -1703,6 +1703,14 @@ pub fn apply_restore_background(
         pub assigned_store_id: Option<String>,
     }
 
+    #[derive(Debug, Serialize)]
+    pub struct LocalUserInfo {
+        pub id: String,
+        pub username: String,
+        pub full_name: Option<String>,
+        pub email: Option<String>,
+    }
+
     #[tauri::command]
     pub fn local_login(username: String, password: String) -> Result<LocalSession, String> {
         let db_path = get_db_path();
@@ -1791,6 +1799,37 @@ pub fn apply_restore_background(
             role,
             assigned_store_id: None, // populated from central API on next sync
         })
+    }
+
+    /// Get the first user from the local database for pre-filling setup code form
+    #[tauri::command]
+    pub fn get_first_user() -> Result<Option<LocalUserInfo>, String> {
+        let db_path = get_db_path();
+        let conn = Connection::open(&db_path)
+            .map_err(|e| format!("Failed to open local database: {}", e))?;
+
+        let _ = conn.pragma_update(None, "journal_mode", "WAL");
+        let _ = conn.pragma_update(None, "busy_timeout", 5000);
+        let _ = ensure_schema_tables(&conn);
+
+        let result = conn.query_row(
+            "SELECT id, username, full_name, email FROM users LIMIT 1",
+            [],
+            |row| {
+                Ok(LocalUserInfo {
+                    id: row.get(0)?,
+                    username: row.get(1)?,
+                    full_name: row.get(2)?,
+                    email: row.get(3)?,
+                })
+            },
+        );
+
+        match result {
+            Ok(user) => Ok(Some(user)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(format!("Database error: {}", e)),
+        }
     }
 
     #[tauri::command(async)]
@@ -7668,6 +7707,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::local_login,
+            commands::get_first_user,
             commands::get_stores,
             commands::create_store,
             commands::update_store,

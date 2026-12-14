@@ -355,6 +355,13 @@ export async function loginToServer(
 export async function claimWithSetupCode(
   apiBaseUrl: string,
   setupCode: string,
+  username: string,
+  email: string,
+  fullName: string,
+  password: string,
+  storeCode: string,
+  storeName: string,
+  storeAddress: string | undefined,
   deviceId: string,
   timeoutMs = 15000,
 ): Promise<AuthSession> {
@@ -362,10 +369,20 @@ export async function claimWithSetupCode(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let resp: Response;
   try {
-    resp = await fetch(`${apiBaseUrl}/claim`, {
+    resp = await fetch(`${apiBaseUrl}/tenants/claim`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ setup_code: setupCode, device_id: deviceId }),
+      body: JSON.stringify({
+        setup_code: setupCode,
+        username,
+        email,
+        full_name: fullName,
+        password,
+        store_code: storeCode,
+        store_name: storeName,
+        store_address: storeAddress,
+        device_id: deviceId,
+      }),
       signal: controller.signal,
     });
   } finally {
@@ -633,5 +650,25 @@ export async function clearOfflineExpiry(): Promise<void> {
   const session = await _secureRead();
   if (session?.token_expired_offline) {
     await _secureWrite({ ...session, token_expired_offline: false });
+  }
+}
+
+/**
+ * Get the first user from the local database for pre-filling setup code form.
+ */
+export async function get_first_user(): Promise<{
+  id: string;
+  username: string;
+  full_name: string | null;
+  email: string | null;
+} | null> {
+  if (!isTauriEnvironment()) {
+    return null;
+  }
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke('get_first_user');
+  } catch {
+    return null;
   }
 }

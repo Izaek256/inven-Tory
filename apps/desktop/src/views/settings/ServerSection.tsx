@@ -140,6 +140,12 @@ export const ServerSection: React.FC = () => {
   const [lastSync, setLastSync] = useState<string | null>(null);
   const [linkMode, setLinkMode] = useState<LinkMode>('account');
   const [setupCode, setSetupCode] = useState('');
+  // Additional fields for setup code mode (auto-filled from local data)
+  const [email, setEmail] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [storeCode, setStoreCode] = useState('');
+  const [storeName, setStoreName] = useState('');
+  const [storeAddress, setStoreAddress] = useState('');
 
   /** Set when a potential conflict is detected; cleared by user confirmation or cancel. */
   const [conflict, setConflict] = useState<ConflictWarning | null>(null);
@@ -166,6 +172,38 @@ export const ServerSection: React.FC = () => {
       await refreshStatus();
     })();
   }, [refreshStatus]);
+
+  // Load local user and store data for setup code mode
+  useEffect(() => {
+    if (linkMode === 'setup-code') {
+      void (async (): Promise<void> => {
+        try {
+          if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+            const { get_first_user } = await import('../../services/tauriAuthService');
+            const { getStores } = await import('../../services/tauriStoreService');
+
+            // Get first user
+            const user = await get_first_user();
+            if (user) {
+              setUsername(user.username);
+              setEmail(user.email || '');
+              setFullName(user.full_name || '');
+            }
+
+            // Get first store
+            const stores = await getStores();
+            if (stores && stores.length > 0) {
+              setStoreCode(stores[0].code);
+              setStoreName(stores[0].name);
+              setStoreAddress(stores[0].address || '');
+            }
+          }
+        } catch (err) {
+          console.error('Failed to load local data:', err);
+        }
+      })();
+    }
+  }, [linkMode]);
 
   /**
    * Core connect logic, called after any conflict has been acknowledged.
@@ -194,6 +232,24 @@ export const ServerSection: React.FC = () => {
       return;
     }
 
+    if (linkMode === 'setup-code') {
+      if (
+        !username.trim() ||
+        !email.trim() ||
+        !fullName.trim() ||
+        !password ||
+        !storeCode.trim() ||
+        !storeName.trim()
+      ) {
+        setError('Please fill in all required fields for setup code linking.');
+        return;
+      }
+      if (password.length < 8) {
+        setError('Password must be at least 8 characters.');
+        return;
+      }
+    }
+
     try {
       // ── 1. Health check ───────────────────────────────────────────────
       setStep('checking');
@@ -210,7 +266,18 @@ export const ServerSection: React.FC = () => {
         if (linkMode === 'account') {
           await loginToServer(target.url, username.trim(), password, deviceId);
         } else {
-          await claimWithSetupCode(target.url, setupCode.trim(), deviceId);
+          await claimWithSetupCode(
+            target.url,
+            setupCode.trim(),
+            username.trim(),
+            email.trim(),
+            fullName.trim(),
+            password,
+            storeCode.trim(),
+            storeName.trim(),
+            storeAddress || undefined,
+            deviceId,
+          );
         }
       } catch (signInErr) {
         const detail = signInErr instanceof Error ? signInErr.message : String(signInErr);
@@ -620,6 +687,150 @@ export const ServerSection: React.FC = () => {
                 <p style={{ margin: 0, fontSize: 11, color: 'var(--it-text-secondary)' }}>
                   Enter the setup code provided by your administrator to claim your account on this
                   server. The code is single-use and will be consumed after successful linking.
+                </p>
+                <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                  <label style={{ fontSize: 12, fontWeight: 600, flex: '1 1 180px' }}>
+                    Username
+                    <input
+                      type="text"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="Your username"
+                      autoComplete="username"
+                      style={{
+                        display: 'block',
+                        width: '100%',
+                        marginTop: 4,
+                        padding: '7px 9px',
+                        border: '1px solid var(--it-border)',
+                        background: 'var(--it-card)',
+                        color: 'var(--it-text-primary)',
+                        fontSize: 13,
+                      }}
+                    />
+                  </label>
+                  <label style={{ fontSize: 12, fontWeight: 600, flex: '1 1 180px' }}>
+                    Email
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="your@email.com"
+                      autoComplete="email"
+                      style={{
+                        display: 'block',
+                        width: '100%',
+                        marginTop: 4,
+                        padding: '7px 9px',
+                        border: '1px solid var(--it-border)',
+                        background: 'var(--it-card)',
+                        color: 'var(--it-text-primary)',
+                        fontSize: 13,
+                      }}
+                    />
+                  </label>
+                </div>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>
+                  Full Name
+                  <input
+                    type="text"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Your full name"
+                    autoComplete="name"
+                    style={{
+                      display: 'block',
+                      width: '100%',
+                      marginTop: 4,
+                      padding: '7px 9px',
+                      border: '1px solid var(--it-border)',
+                      background: 'var(--it-card)',
+                      color: 'var(--it-text-primary)',
+                      fontSize: 13,
+                    }}
+                  />
+                </label>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>
+                  Password
+                  <input
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Create a password"
+                    autoComplete="new-password"
+                    style={{
+                      display: 'block',
+                      width: '100%',
+                      marginTop: 4,
+                      padding: '7px 9px',
+                      border: '1px solid var(--it-border)',
+                      background: 'var(--it-card)',
+                      color: 'var(--it-text-primary)',
+                      fontSize: 13,
+                    }}
+                  />
+                </label>
+                <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                  <label style={{ fontSize: 12, fontWeight: 600, flex: '1 1 180px' }}>
+                    Store Code
+                    <input
+                      type="text"
+                      value={storeCode}
+                      onChange={(e) => setStoreCode(e.target.value)}
+                      placeholder="e.g., MAIN"
+                      style={{
+                        display: 'block',
+                        width: '100%',
+                        marginTop: 4,
+                        padding: '7px 9px',
+                        border: '1px solid var(--it-border)',
+                        background: 'var(--it-card)',
+                        color: 'var(--it-text-primary)',
+                        fontSize: 13,
+                      }}
+                    />
+                  </label>
+                  <label style={{ fontSize: 12, fontWeight: 600, flex: '1 1 180px' }}>
+                    Store Name
+                    <input
+                      type="text"
+                      value={storeName}
+                      onChange={(e) => setStoreName(e.target.value)}
+                      placeholder="e.g., Main Store"
+                      style={{
+                        display: 'block',
+                        width: '100%',
+                        marginTop: 4,
+                        padding: '7px 9px',
+                        border: '1px solid var(--it-border)',
+                        background: 'var(--it-card)',
+                        color: 'var(--it-text-primary)',
+                        fontSize: 13,
+                      }}
+                    />
+                  </label>
+                </div>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>
+                  Store Address (optional)
+                  <input
+                    type="text"
+                    value={storeAddress}
+                    onChange={(e) => setStoreAddress(e.target.value)}
+                    placeholder="123 Main St, City"
+                    style={{
+                      display: 'block',
+                      width: '100%',
+                      marginTop: 4,
+                      padding: '7px 9px',
+                      border: '1px solid var(--it-border)',
+                      background: 'var(--it-card)',
+                      color: 'var(--it-text-primary)',
+                      fontSize: 13,
+                    }}
+                  />
+                </label>
+                <p style={{ margin: 0, fontSize: 11, color: 'var(--it-text-secondary)' }}>
+                  Your local data has been auto-filled. Edit if needed before linking.
                 </p>
               </div>
             )}
