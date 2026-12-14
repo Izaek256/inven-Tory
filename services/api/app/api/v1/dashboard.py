@@ -53,7 +53,7 @@ import logging
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -331,11 +331,13 @@ async def dashboard_metrics(
                 total_stock_units=0,
                 last_sync_at=None,
                 most_sold=[],
-                low_stock_count=0,
-                out_of_stock_count=0,
-                cross_store_count=0,
-                cross_store_units=0,
-                receipt_linked_sales=ReceiptLinkedSales(days=[]),
+                low_stock=[],
+                cross_store=CrossStoreSummary(
+                    products_in_multiple_stores=0,
+                    stores_with_stock=0,
+                    combined_quantity=0,
+                ),
+                receipt_linked_sales=[],
             )
         total_products = int(
             (

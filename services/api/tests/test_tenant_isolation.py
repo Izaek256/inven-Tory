@@ -192,7 +192,6 @@ async def test_T3_read_endpoints_only_see_own_tenant(
 ) -> None:
     """Cross-tenant isolation for read endpoints: stores, products, transactions, users, devices."""
     mine = await _tenant_world(db_session, "hotel")
-    other = await _tenant_world(db_session, "india")
     headers = {"Authorization": f"Bearer {mine['token']}"}
 
     # Products list/search
