@@ -184,3 +184,65 @@ async def test_T3_balance_rows_are_written_to_the_pushing_tenant(
     assert tx.tenant_id == mine["tenant"].id
     assert tx.operator_ref == "1"
     assert tx.user_id == mine["user"].id
+
+
+@pytest.mark.asyncio
+async def test_T3_read_endpoints_only_see_own_tenant(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    """Cross-tenant isolation for read endpoints: stores, products, transactions, users, devices."""
+    mine = await _tenant_world(db_session, "hotel")
+    other = await _tenant_world(db_session, "india")
+    headers = {"Authorization": f"Bearer {mine['token']}"}
+
+    # Products list/search
+    products = client.get("/api/v1/products", headers=headers)
+    assert products.status_code == 200
+    assert {p["id"] for p in products.json()} == {mine["product"].id}
+
+    search = client.get("/api/v1/products/search?q=hotel", headers=headers)
+    assert search.status_code == 200
+    assert {p["id"] for p in search.json()["results"]} == {mine["product"].id}
+
+    # Stores list
+    stores = client.get("/api/v1/stores", headers=headers)
+    assert stores.status_code == 200
+    assert {s["id"] for s in stores.json()} == {mine["store"].id}
+
+    # Transactions list
+    tx = client.get("/api/v1/transactions", headers=headers)
+    assert tx.status_code == 200
+    # No transactions pushed yet, so empty
+    assert tx.json()["total"] == 0
+
+    # Users list (requires USER_ADMIN permission, so use GLOBAL_ADMIN for this test)
+    admin_user = User(
+        tenant_id=mine["tenant"].id,
+        email="admin@hotel.example.com",
+        username="hotel-admin",
+        hashed_password=hash_password("secret123"),
+        role="GLOBAL_ADMIN",
+        is_active=True,
+        assigned_store_id=mine["store"].id,
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    db_session.add(admin_user)
+    await db_session.commit()
+    admin_token = create_access_token(str(admin_user.id), admin_user.role, mine["device"].id, mine["tenant"].id)
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+
+    users = client.get("/api/v1/users", headers=admin_headers)
+    assert users.status_code == 200
+    # Should see both users from hotel tenant
+    assert {u["username"] for u in users.json()} == {"hotel-user", "hotel-admin"}
+
+    # Devices list (requires DEVICE_REGISTER permission)
+    devices = client.get("/api/v1/devices", headers=admin_headers)
+    assert devices.status_code == 200
+    assert {d["id"] for d in devices.json()} == {mine["device"].id}
+
+    # Dashboard metrics
+    metrics = client.get("/api/v1/dashboard/metrics", headers=headers)
+    assert metrics.status_code == 200
+    assert metrics.json()["total_products"] == 1
