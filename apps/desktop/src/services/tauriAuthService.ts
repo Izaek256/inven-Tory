@@ -395,27 +395,9 @@ export async function claimWithSetupCode(
     throw new Error(detail);
   }
 
-  const data: TokenResponse = (await resp.json()) as TokenResponse;
-
-  const expiryDate = _parseTokenExpiry(data.access_token);
-  const expiresAt = expiryDate
-    ? expiryDate.toISOString()
-    : new Date(Date.now() + 3600_000).toISOString();
-
-  const session: AuthSession = {
-    access_token: data.access_token,
-    refresh_token: data.refresh_token,
-    user_id: data.user_id,
-    username: data.username,
-    full_name: data.full_name,
-    role: data.role,
-    assigned_store_id: data.assigned_store_id,
-    expires_at: expiresAt,
-    token_expired_offline: false,
-  };
-
-  await _secureWrite(session);
-  return session;
+  // Claim successful - now login to get the token
+  const loginSession = await _apiLogin(username, password, deviceId, apiBaseUrl);
+  return loginSession;
 }
 
 /**

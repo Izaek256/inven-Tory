@@ -418,40 +418,10 @@ function TenantDetailView({
           </div>
 
           {newlyCreatedCode && (
-            <div
-              style={{
-                marginBottom: '20px',
-                padding: '16px',
-                background: 'var(--it-bg)',
-                border: '1px solid var(--it-border)',
-                borderRadius: '8px',
-              }}
-            >
-              <div
-                style={{
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  marginBottom: '8px',
-                  color: 'var(--it-text-secondary)',
-                }}
-              >
-                New Setup Code (copy this before closing)
-              </div>
-              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                <code
-                  style={{
-                    flex: 1,
-                    padding: '8px 12px',
-                    background: 'var(--it-card)',
-                    border: '1px solid var(--it-border)',
-                    borderRadius: '4px',
-                    fontSize: '16px',
-                    fontFamily: 'var(--it-font-mono)',
-                    wordBreak: 'break-all',
-                  }}
-                >
-                  {newlyCreatedCode.code}
-                </code>
+            <div className="new-code-display">
+              <div className="new-code-label">New Setup Code (copy this before closing)</div>
+              <div className="new-code-row">
+                <code className="new-code-text">{newlyCreatedCode.code}</code>
                 <Button
                   variant="secondary"
                   size="sm"
@@ -461,9 +431,7 @@ function TenantDetailView({
                   <Copy size={16} />
                 </Button>
               </div>
-              <div
-                style={{ fontSize: '11px', color: 'var(--it-text-secondary)', marginTop: '8px' }}
-              >
+              <div className="new-code-meta">
                 Expires:{' '}
                 {newlyCreatedCode.expires_at
                   ? new Date(newlyCreatedCode.expires_at).toLocaleString()
@@ -488,11 +456,11 @@ function TenantDetailView({
                       <div className="platform-item-title">{code.id.slice(0, 8)}…</div>
                       <div className="platform-item-meta">
                         {code.revoked_at ? (
-                          <Badge status="INACTIVE" label="Revoked" />
+                          <Badge status="INACTIVE" label="Removed" />
                         ) : code.expires_at && new Date(code.expires_at) < new Date() ? (
                           <Badge status="INACTIVE" label="Expired" />
                         ) : (
-                          <Badge status="ACTIVE" />
+                          <Badge status="ACTIVE" label="Active" />
                         )}
                         <span className="platform-item-time">
                           Created {new Date(code.created_at).toLocaleString()}

@@ -183,3 +183,43 @@
   font-size: 12px;
   color: var(--it-text-disabled);
 }
+
+/* New Setup Code Display */
+.new-code-display {
+  margin-bottom: 20px;
+  padding: 16px;
+  border: 1px solid var(--it-border);
+  border-radius: var(--it-r-md);
+  background: var(--it-surface);
+}
+
+.new-code-label {
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 8px;
+  color: var(--it-text-secondary);
+}
+
+.new-code-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.new-code-text {
+  flex: 1;
+  padding: 8px 12px;
+  border: 1px solid var(--it-border);
+  border-radius: var(--it-r-sm);
+  background: var(--it-bg);
+  font-size: 16px;
+  font-family: var(--it-font-mono);
+  word-break: break-all;
+  color: var(--it-text-primary);
+}
+
+.new-code-meta {
+  font-size: 11px;
+  color: var(--it-text-secondary);
+  margin-top: 8px;
+}
