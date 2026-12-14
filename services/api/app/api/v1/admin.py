@@ -85,19 +85,33 @@ async def run_genesis(
     db: AsyncSession = Depends(get_db),  # noqa: B008
 ) -> GenesisResponse:
     """Create the first account of a tenant. Never updates existing rows."""
-    result = await claim_tenant(
-        db,
-        setup_code=body.setup_code,
-        username=body.username,
-        email=body.email,
-        full_name=body.full_name,
-        password=body.password,
-        store_code=body.store_code,
-        store_name=body.store_name,
-        store_address=body.store_address,
-        store_id=body.store_id,
-    )
-    await db.commit()
+    try:
+        result = await claim_tenant(
+            db,
+            setup_code=body.setup_code,
+            username=body.username,
+            email=body.email,
+            full_name=body.full_name,
+            password=body.password,
+            store_code=body.store_code,
+            store_name=body.store_name,
+            store_address=body.store_address,
+            store_id=body.store_id,
+        )
+        await db.commit()
+    except HTTPException:
+        await db.rollback()
+        raise
+    except Exception:
+        await db.rollback()
+        logger.exception("Genesis failed")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=(
+                "The account could not be created. The setup code is still unused; "
+                "please try again."
+            ),
+        )
     logger.info(
         "Genesis completed: tenant=%s user=%s store_code=%s",
         result.tenant_id,

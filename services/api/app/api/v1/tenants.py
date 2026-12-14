@@ -81,13 +81,25 @@ async def claim(
             store_address=body.store_address,
             store_id=body.store_id,
         )
+        await db.commit()
     except HTTPException as exc:
+        await db.rollback()
         if exc.status_code in (400, 409):
             rate_limiter.record_failure(lock_key)
         logger.warning("TENANT_CLAIM_FAILED ip=%s status=%s", ip, exc.status_code)
         raise
+    except Exception:
+        # A DB or unexpected failure must not burn the code or leave rows behind.
+        await db.rollback()
+        logger.exception("TENANT_CLAIM_ERROR ip=%s", ip)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=(
+                "The account could not be created. The setup code is still unused; "
+                "please try again."
+            ),
+        )
 
-    await db.commit()
     rate_limiter.clear(lock_key)
     logger.info(
         "TENANT_CLAIMED tenant_id=%s user_id=%s store_code=%s",

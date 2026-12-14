@@ -1,4 +1,9 @@
-"""Shared tenant/account claim used by ``/tenants/claim`` and ``/genesis``."""
+"""Shared tenant/account claim used by ``/tenants/claim`` and ``/genesis``.
+
+The whole claim runs in the caller's transaction. The caller commits on
+success and rolls back on any error, so a failed claim never burns the setup
+code and never leaves a half-created tenant behind.
+"""
 
 from __future__ import annotations
 
@@ -17,6 +22,14 @@ from app.models.setup_code import SetupCode
 from app.models.store import Store
 from app.models.tenant import Tenant
 from app.models.user import User
+
+_INVALID_CODE = "Invalid or expired setup code."
+
+
+def web_device_id_for(tenant_id: str) -> str:
+    """Per-tenant dashboard device id (``DEV-`` + 32 hex chars = 36)."""
+    compact = tenant_id.replace("-", "")[:32]
+    return f"WEB-{compact}"
 
 
 @dataclass
@@ -43,7 +56,9 @@ async def claim_tenant(
 ) -> ClaimResult:
     """Create the first account of a tenant from a single-use setup code.
 
-    Never updates an existing user or store.  Caller commits.
+    Order matters on PostgreSQL: the store must exist before the user that
+    points at it (``fk_users_assigned_store_id``).  Never updates an existing
+    user or store.  Caller commits.
     """
     now = datetime.now(UTC)
     code_hash = hash_setup_code(setup_code)
@@ -52,33 +67,24 @@ async def claim_tenant(
         await db.execute(select(SetupCode).where(SetupCode.code_hash == code_hash))
     ).scalar_one_or_none()
     if code is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired setup code.",
-        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_INVALID_CODE)
     if code.used_at is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This setup code has already been used.",
         )
-    if code.expires_at.tzinfo is None:
-        expires_at = code.expires_at.replace(tzinfo=UTC)
-    else:
-        expires_at = code.expires_at
+    expires_at = code.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
     if expires_at <= now:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired setup code.",
-        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_INVALID_CODE)
 
     tenant = (
         await db.execute(select(Tenant).where(Tenant.id == code.tenant_id))
     ).scalar_one_or_none()
     if tenant is None or not tenant.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired setup code.",
-        )
+        # Same message for unknown/disabled tenant: never disclose existence.
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_INVALID_CODE)
 
     username = username.strip()
     existing = (
@@ -89,20 +95,8 @@ async def claim_tenant(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
                 "An account with that username already exists. "
-                "Re-link using the server username and password instead."
+                "Sign in with the existing account instead of claiming a new one."
             ),
-        )
-
-    # Burn the code atomically: only one concurrent claim can win.
-    burned = await db.execute(
-        update(SetupCode)
-        .where(SetupCode.id == code.id, SetupCode.used_at.is_(None))
-        .values(used_at=now)
-    )
-    if burned.rowcount != 1:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This setup code has already been used.",
         )
 
     sid = (store_id or str(uuid4())).strip()
@@ -119,6 +113,33 @@ async def claim_tenant(
             detail=f"Store code '{code_upper}' already exists on this server.",
         )
 
+    # Burn the code atomically: only one concurrent claim can win.
+    burned = await db.execute(
+        update(SetupCode)
+        .where(SetupCode.id == code.id, SetupCode.used_at.is_(None))
+        .values(used_at=now)
+    )
+    if burned.rowcount != 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This setup code has already been used.",
+        )
+
+    # 1. Store first — the user's assigned_store_id references it.
+    store = Store(
+        id=sid,
+        tenant_id=tenant.id,
+        code=code_upper,
+        name=store_name.strip(),
+        address=(store_address or "").strip() or None,
+        is_active=True,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(store)
+    await db.flush()
+
+    # 2. The first server account for this tenant.
     user = User(
         tenant_id=tenant.id,
         username=username,
@@ -136,19 +157,8 @@ async def claim_tenant(
     db.add(user)
     await db.flush()
 
-    store = Store(
-        id=sid,
-        tenant_id=tenant.id,
-        code=code_upper,
-        name=store_name.strip(),
-        address=(store_address or "").strip() or None,
-        is_active=True,
-        created_at=now,
-        updated_at=now,
-    )
-    db.add(store)
-
-    web_device_id = "WEB-DASHBOARD-DEVICE"
+    # 3. Per-tenant dashboard device. Never re-point another tenant's device.
+    web_device_id = web_device_id_for(tenant.id)
     web_dev = await db.scalar(select(Device).where(Device.id == web_device_id).limit(1))
     if web_dev is None:
         db.add(
@@ -161,13 +171,13 @@ async def claim_tenant(
                 registered_at=now,
             )
         )
-    else:
+    elif web_dev.tenant_id in (None, tenant.id):
         web_dev.store_id = sid
         web_dev.is_active = True
         web_dev.revoked_at = None
         web_dev.revocation_reason = None
 
-    # Link the consumed code to the first user for audit.
+    # 4. Link the consumed code to the first user for audit.
     await db.execute(
         update(SetupCode).where(SetupCode.id == code.id).values(used_by_user_id=user.id)
     )
@@ -182,4 +192,4 @@ async def claim_tenant(
     )
 
 
-__all__ = ["ClaimResult", "claim_tenant"]
+__all__ = ["ClaimResult", "claim_tenant", "web_device_id_for"]
