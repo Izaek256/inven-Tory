@@ -39,7 +39,7 @@ export async function platformLogin(
   username: string,
   password: string,
 ): Promise<PlatformLoginResponse> {
-  return api.post<PlatformLoginResponse>('/platform/login', { username, password });
+  return api.post<PlatformLoginResponse>('/platform/auth/login', { username, password });
 }
 
 export async function listTenants(): Promise<Tenant[]> {
@@ -74,8 +74,8 @@ export async function listSetupCodes(tenantId: string): Promise<SetupCode[]> {
   return api.get<SetupCode[]>(`/platform/tenants/${tenantId}/setup-codes`);
 }
 
-export async function revokeSetupCode(tenantId: string, codeId: string): Promise<void> {
-  return api.delete<void>(`/platform/tenants/${tenantId}/setup-codes/${codeId}`);
+export async function revokeSetupCode(codeId: string): Promise<void> {
+  return api.post<void>(`/platform/setup-codes/${codeId}/revoke`, {});
 }
 
 export async function getAuditLog(limit = 100, offset = 0): Promise<AuditLogEntry[]> {

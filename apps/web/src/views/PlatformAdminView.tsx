@@ -324,7 +324,7 @@ function TenantDetailView({
   });
 
   const revokeCodeMutation = useMutation({
-    mutationFn: (codeId: string) => revokeSetupCode(tenant.id, codeId),
+    mutationFn: (codeId: string) => revokeSetupCode(codeId),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['platform-setup-codes', tenant.id] });
     },
