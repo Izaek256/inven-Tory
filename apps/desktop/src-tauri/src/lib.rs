@@ -1042,17 +1042,20 @@ fn normalize_api_url(raw: &str) -> String {
     }
 }
 
-fn push_genesis_to_server(api_base_url: &str, username: &str, email: &str, full_name: &str, password: &str, role: &str, store_id: &str, store_code: &str, store_name: &str, store_address: &str) -> Result<bool, String> {
+fn push_genesis_to_server(api_base_url: &str, username: &str, email: &str, full_name: &str, password: &str, role: &str, store_id: &str, store_code: &str, store_name: &str, store_address: &str, setup_code: Option<&str>) -> Result<bool, String> {
     let base = normalize_api_url(api_base_url);
     let url = format!("{}/genesis", base);
     let client = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(10)).build().map_err(|e| format!("HTTP client error: {}", e))?;
-    let body = serde_json::json!({"username": username, "email": email, "full_name": full_name, "password": password, "role": role, "store_id": store_id, "store_code": store_code, "store_name": store_name, "store_address": store_address});
+    let mut body = serde_json::json!({"username": username, "email": email, "full_name": full_name, "password": password, "role": role, "store_id": store_id, "store_code": store_code, "store_name": store_name, "store_address": store_address});
+    if let Some(code) = setup_code {
+        body["setup_code"] = serde_json::json!(code);
+    }
     let resp = client.post(&url).header("Content-Type", "application/json").body(body.to_string()).send().map_err(|e| format!("Server unreachable: {}", e))?;
     if resp.status().is_success() { Ok(true) } else { Err(format!("Server returned {}: {}", resp.status(), resp.text().unwrap_or_default())) }
 }
 
 #[tauri::command]
-pub fn run_genesis(username: String, email: String, full_name: String, password: String, role: String, store_code: String, store_name: String, store_address: Option<String>, api_base_url: Option<String>) -> GenesisResult {
+pub fn run_genesis(username: String, email: String, full_name: String, password: String, role: String, store_code: String, store_name: String, store_address: Option<String>, api_base_url: Option<String>, setup_code: Option<String>) -> GenesisResult {
     let db_path = get_db_path();
     let conn = match rusqlite::Connection::open(&db_path) {
         Ok(c) => c,
@@ -1094,7 +1097,8 @@ pub fn run_genesis(username: String, email: String, full_name: String, password:
     let server_msg = if let Some(ref api_url) = api_base_url {
         let api_url = api_url.trim();
         if !api_url.is_empty() {
-            match push_genesis_to_server(api_url, &username_clean, &email.trim(), &full_name.trim(), &password, &role.trim(), &store_id, &code_clean, &name_clean, &address_clean.unwrap_or("")) {
+            let code_ref = setup_code.as_ref().map(|s| s.as_str());
+            match push_genesis_to_server(api_url, &username_clean, &email.trim(), &full_name.trim(), &password, &role.trim(), &store_id, &code_clean, &name_clean, &address_clean.unwrap_or(""), code_ref) {
                 Ok(true) => "\n[OK] Server credentials pushed.".to_string(),
                 Ok(false) => "\n(Server push skipped.)".to_string(),
                 Err(e) => format!("\n[WARN] Server push failed: {}. Local login still works offline.", e),

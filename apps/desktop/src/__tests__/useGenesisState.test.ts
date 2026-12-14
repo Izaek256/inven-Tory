@@ -209,6 +209,7 @@ describe('useGenesisState — Run Genesis', () => {
       storeName: 'My Store',
       storeAddress: undefined,
       apiBaseUrl: undefined,
+      setupCode: undefined,
     });
   });
 });

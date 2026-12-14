@@ -37,6 +37,7 @@ export interface GenesisWizardProps {
     storeName: string;
     storeAddress?: string;
     apiBaseUrl?: string;
+    setupCode?: string;
   }) => Promise<{
     success: boolean;
     result: {
@@ -129,6 +130,7 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
   const [storeName, setStoreName] = useState('My Store');
   const [storeAddress, setStoreAddress] = useState('');
   const [apiBaseUrl, setApiBaseUrl] = useState('');
+  const [setupCode, setSetupCode] = useState('');
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
 
@@ -443,6 +445,7 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
         storeName: storeName.trim(),
         storeAddress: storeAddress ? storeAddress.trim() : undefined,
         apiBaseUrl: apiBaseUrl ? apiBaseUrl.trim() : undefined,
+        setupCode: setupCode ? setupCode.trim() : undefined,
       });
 
       if (result.success && result.result?.success) {
@@ -982,7 +985,14 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
                   If your central API server is reachable, enter its URL to create your account
                   there too. This enables web dashboard login and multi-device sync.
                 </p>
-                <div style={{ maxWidth: '400px' }}>
+                <div
+                  style={{
+                    maxWidth: '400px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '14px',
+                  }}
+                >
                   <TextInput
                     label="API Base URL"
                     value={apiBaseUrl}
@@ -990,6 +1000,14 @@ export const GenesisWizard: React.FC<GenesisWizardProps> = ({
                     placeholder="http://localhost:8000/api/v1"
                     disabled={running}
                     data-testid="genesis-api-url"
+                  />
+                  <TextInput
+                    label="Setup Code (required for server creation)"
+                    value={setupCode}
+                    onChange={(e) => setSetupCode(e.target.value)}
+                    placeholder="e.g., ABC-1234-XYZ"
+                    disabled={running}
+                    data-testid="genesis-setup-code"
                   />
                 </div>
                 <p
