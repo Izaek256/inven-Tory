@@ -9,12 +9,22 @@ All notable changes to invenTory are documented in this file. This project adher
 ### Added
 
 - **Tenant foundation.** Per-company tenants, single-use hashed setup codes, an admin CLI to issue them, and a shared `POST /api/v1/tenants/claim` endpoint used by both Genesis and Settings.
+- **Platform Admin identity.** Separate `platform_admins` table with its own JWT audience; platform tokens cannot access tenant routes and tenant tokens cannot access platform routes. Platform admin CLI for one-time bootstrap (`app.cli platform-admin-create`).
+- **Platform Admin web UI.** React/TypeScript interface accessible via `#platform` hash or from tenant login footer. Provides tenant list/search, tenant creation, tenant detail view, setup-code generation/revocation/display, and audit log of all platform actions.
+- **Token version revocation.** Users and platform admins have a `token_version` field that increments on logout, password change, or deactivation, instantly revoking all outstanding refresh tokens without a blacklist.
+- **Tenant active check.** Disabled tenants cannot login, refresh tokens, or sync. Tenant active flag checked on every authentication and sync operation.
 - **Safe linking from Settings.** Linking signs in with the server account and caches the real JWT in the OS keychain; the password is never stored. First-account creation uses a single-use setup code through the API/CLI.
+- **Setup code mode in Settings.** Server Settings now offers both "Existing Account" and "Setup Code" modes. Setup code mode claims a tenant account without requiring username/password credentials.
+- **Setup code field in Genesis wizard.** Genesis wizard now accepts a setup code input and passes it to the `/genesis` endpoint for first-account creation.
 - **Persisted sync session and server identity.** The refresh token is kept in the OS keychain, and a server identity stamp in SQLite decides whether a different/empty server needs a full re-seed.
+- **Cross-tenant isolation tests.** Automated tests verify that push operations reject cross-tenant store/device ownership, and that pull/restore/dashboard endpoints only return data for the caller's tenant.
+- **Refresh-token revocation tests.** Automated tests verify that logout and password change invalidate old refresh tokens.
 
 ### Changed
 
-- **Version 1.5.0.** New migrations, a new endpoint, and behaviour changes on `/genesis` and `/restore` make this a minor release.
+- **Version 1.5.0.** New migrations, new endpoints, platform admin separation, and behaviour changes on `/genesis` and `/restore` make this a minor release.
+- **Desktop authentication flow.** Local login no longer attempts background server upgrade with local credentials. Linking to a server now requires explicit authentication through Settings or Genesis with setup code or username/password.
+- **Restore cancellation safety.** `cancel_restore` now checks for pending outbox events before deletion and requires user confirmation when unsynced events would be lost.
 
 ### Fixed
 
@@ -22,6 +32,7 @@ All notable changes to invenTory are documented in this file. This project adher
 - Device id and linked username now live in SQLite `kv_store`, so backup/restore keeps them.
 - Restore no longer reports `restored_not_linked` when a server URL was restored.
 - Unlinking shows the pending count and never clears unsynced outbox events.
+- Restore cancellation no longer silently deletes unsynced outbox events; user is prompted with count before confirmation.
 
 ### Security
 
@@ -29,6 +40,16 @@ All notable changes to invenTory are documented in this file. This project adher
 - `/restore/*` requires an authenticated token; credentials are no longer accepted in the body.
 - Login, refresh, claim and restore are rate limited and locked out after repeated failures.
 - Tenant scoping on tokens and data, with push validation of store and device ownership.
+- Platform admin identity is separated from tenant users; platform tokens have their own JWT audience.
+- Tenant filtering on all read endpoints: products, stores, transactions, transfers, users, devices, dashboard metrics, dashboard stock trend, and day-books.
+- Token version-based instant revocation on logout, password change, and user deactivation.
+- Disabled tenants cannot authenticate or sync.
+- Setup codes are hashed, expiring (7 days), single-use, and support revocation.
+- Desktop linking does not send local credentials to the server during background operations.
+
+### Database
+
+- Alembic migration `0012_platform_admin`: adds `platform_admins` table, `platform_audit_log` table, `token_version` to `users`, `active` to `tenants`, and `revoked_at` to `setup_codes`.
 
 ## [1.4.1] — 2026-12-12
 
