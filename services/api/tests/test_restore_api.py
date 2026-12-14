@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import create_access_token, hash_password
+from app.models.device import Device
 from app.models.inventory_transaction import InventoryTransaction
 from app.models.product import Product
 from app.models.stock_balance import StockBalance
@@ -41,6 +42,7 @@ async def _seed_test_env(db: AsyncSession) -> tuple[Store, User, Product, Invent
         updated_at=now,
     )
     db.add(store)
+    await db.flush()
 
     user = User(
         email=f"admin_{_uid()[:8]}@example.com",
@@ -55,6 +57,18 @@ async def _seed_test_env(db: AsyncSession) -> tuple[Store, User, Product, Invent
         updated_at=now,
     )
     db.add(user)
+    await db.flush()
+
+    device = Device(
+        id=f"DEV-{_uid()[:8]}",
+        store_id=store.id,
+        device_name="Restore test device",
+        is_active=True,
+        registered_at=now,
+        registered_by_user_id=user.id,
+    )
+    db.add(device)
+    await db.flush()
 
     product = Product(
         id=f"PROD-{_uid()[:8]}",
@@ -67,6 +81,7 @@ async def _seed_test_env(db: AsyncSession) -> tuple[Store, User, Product, Invent
         updated_at=now,
     )
     db.add(product)
+    await db.flush()
 
     balance = StockBalance(
         id=f"SB-{_uid()[:8]}",
@@ -87,8 +102,8 @@ async def _seed_test_env(db: AsyncSession) -> tuple[Store, User, Product, Invent
         quantity_delta=50,
         occurred_at=now,
         recorded_at=now,
-        user_id=str(user.id),
-        device_id="RESTORE-CLIENT",
+        user_id=user.id,
+        device_id=device.id,
         sync_status="SYNCED",
     )
     db.add(tx)

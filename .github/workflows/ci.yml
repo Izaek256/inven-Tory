@@ -57,6 +57,23 @@ jobs:
   test-python:
     name: Test Python (pytest)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: inventory_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      # The Postgres-only regression tests drop and recreate this schema.
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/inventory_test
     steps:
       - uses: actions/checkout@v5
 

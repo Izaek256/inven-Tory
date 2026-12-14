@@ -202,3 +202,81 @@ def test_G4_setup_codes_are_random_and_stored_hashed() -> None:
     digest = hash_setup_code(code)
     assert len(digest) == 64 and code not in digest
     assert hash_setup_code(code.lower()) == digest
+
+
+@pytest.mark.asyncio
+async def test_A_claim_stamps_tenant_on_store_user_and_device(
+    client, db_session: AsyncSession
+) -> None:
+    from app.models.device import Device as DeviceModel
+    from app.services.tenant_claim import web_device_id_for
+
+    tenant, _ = await _seed_code(db_session, code="INV-STMP-STMP-STMP")
+    resp = client.post("/api/v1/tenants/claim", json=_claim_body("INV-STMP-STMP-STMP"))
+    assert resp.status_code == 201, resp.text
+
+    store = await db_session.scalar(select(Store).where(Store.code == "MAIN"))
+    user = await db_session.scalar(select(User).where(User.username == "owner"))
+    device = await db_session.scalar(
+        select(DeviceModel).where(DeviceModel.id == web_device_id_for(tenant.id))
+    )
+    assert store is not None and store.tenant_id == tenant.id
+    assert user is not None and user.tenant_id == tenant.id
+    assert device is not None and device.tenant_id == tenant.id
+    assert device.store_id == store.id == user.assigned_store_id
+
+
+@pytest.mark.asyncio
+async def test_A_two_tenants_get_separate_dashboard_devices(
+    client, db_session: AsyncSession
+) -> None:
+    from app.models.device import Device as DeviceModel
+    from app.services.tenant_claim import web_device_id_for
+
+    first, _ = await _seed_code(db_session, code="INV-ONE1-ONE1-ONE1")
+    body = _claim_body("INV-ONE1-ONE1-ONE1", username="one")
+    assert client.post("/api/v1/tenants/claim", json=body).status_code == 201
+
+    second, _ = await _seed_code(db_session, code="INV-TWO2-TWO2-TWO2")
+    body = _claim_body("INV-TWO2-TWO2-TWO2", username="two")
+    body["store_code"] = "SECOND"
+    assert client.post("/api/v1/tenants/claim", json=body).status_code == 201
+
+    devices = {d.id: d for d in (await db_session.execute(select(DeviceModel))).scalars().all()}
+    one = devices[web_device_id_for(first.id)]
+    two = devices[web_device_id_for(second.id)]
+    assert one.tenant_id == first.id and two.tenant_id == second.id
+    assert one.store_id != two.store_id
+    assert one.store_id == body["store_id"] or one.store_id.startswith("STORE-")
+    # The first tenant's device was not re-pointed by the second claim.
+    assert one.store_id != two.store_id
+
+
+@pytest.mark.asyncio
+async def test_A_failed_claim_rolls_back_and_leaves_code_unused(
+    client, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.services.tenant_claim as claim_module
+
+    _tenant, setup = await _seed_code(db_session, code="INV-ROLL-ROLL-ROLL")
+    setup_id = setup.id
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("simulated failure after the code was burned")
+
+    monkeypatch.setattr(claim_module, "hash_password", boom)
+
+    failed = client.post("/api/v1/tenants/claim", json=_claim_body("INV-ROLL-ROLL-ROLL"))
+    assert failed.status_code == 500
+    assert "still unused" in failed.json()["detail"]
+
+    refreshed = await db_session.scalar(select(SetupCode).where(SetupCode.id == setup_id))
+    assert refreshed.used_at is None
+    assert refreshed.used_by_user_id is None
+    assert await db_session.scalar(select(User).where(User.username == "owner")) is None
+    assert await db_session.scalar(select(Store).where(Store.code == "MAIN")) is None
+
+    # The same code still works once the failure is gone.
+    monkeypatch.undo()
+    retry = client.post("/api/v1/tenants/claim", json=_claim_body("INV-ROLL-ROLL-ROLL"))
+    assert retry.status_code == 201, retry.text

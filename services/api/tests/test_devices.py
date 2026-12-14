@@ -55,6 +55,7 @@ async def _seed_base(
         updated_at=datetime.now(UTC),
     )
     db.add(store)
+    await db.flush()
 
     user = User(
         email=f"{username}@example.com",
@@ -66,6 +67,7 @@ async def _seed_base(
         updated_at=datetime.now(UTC),
     )
     db.add(user)
+    await db.flush()
 
     device = Device(
         id=str(uuid.uuid4()),
@@ -73,11 +75,9 @@ async def _seed_base(
         device_name="Auth Device",
         is_active=device_active,
         registered_at=datetime.now(UTC),
+        registered_by_user_id=user.id,
     )
     db.add(device)
-    await db.flush()
-    # Set registered_by_user_id after flush so user.id (autoincrement) is populated
-    device.registered_by_user_id = user.id
     await db.flush()
     return store, user, device
 

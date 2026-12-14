@@ -78,3 +78,6 @@ python_files = "test_*.py"
 python_classes = "Test*"
 python_functions = "test_*"
 asyncio_mode = "auto"
+markers = [
+    "postgres: needs TEST_DATABASE_URL pointing at a throwaway PostgreSQL database",
+]

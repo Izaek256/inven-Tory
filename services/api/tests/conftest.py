@@ -23,6 +23,7 @@ import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
 from passlib.context import CryptContext
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -55,7 +56,18 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 @pytest.fixture(scope="session")
 def engine() -> AsyncEngine:
-    return create_async_engine(TEST_DB_URL, echo=False, future=True)
+    engine = create_async_engine(TEST_DB_URL, echo=False, future=True)
+
+    # SQLite does not enforce foreign keys unless asked. The production
+    # database is PostgreSQL, which does, so tests must too — otherwise
+    # ordering bugs like "user before its store" pass CI and fail live.
+    @event.listens_for(engine.sync_engine, "connect")
+    def _fk_on(dbapi_connection, _record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    return engine
 
 
 @pytest_asyncio.fixture(scope="session")
